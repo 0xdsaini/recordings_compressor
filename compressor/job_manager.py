@@ -37,6 +37,17 @@ class JobManager:
     def get_config(self) -> AppConfig:
         return self._get_config()
 
+    def _reconcile_queued_jobs(self) -> None:
+        """Re-add jobs marked queued on disk if server restarted mid-queue."""
+        with self._lock:
+            known = set(self._queue)
+            if self._current_job_id:
+                known.add(self._current_job_id)
+            for meta in list_jobs_on_disk():
+                if meta.status == "queued" and meta.id not in known:
+                    self._queue.append(meta.id)
+                    known.add(meta.id)
+
     def start(self) -> None:
         if self._worker and self._worker.is_alive():
             return
@@ -48,6 +59,7 @@ class JobManager:
             f"Startup cleanup: {len(removed)} job(s), {log_removed} global log file(s)"
         )
         log.info(self._last_startup_cleanup)
+        self._reconcile_queued_jobs()
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="encode-worker")
         self._worker.start()
         threading.Thread(target=self._periodic_cleanup_loop, daemon=True, name="cleanup").start()
@@ -194,13 +206,35 @@ class JobManager:
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     def list_jobs(self) -> list[dict[str, Any]]:
-        return [job_to_api_dict(j) for j in list_jobs_on_disk()]
+        with self._lock:
+            queue = list(self._queue)
+            current = self._current_job_id
+        jobs = [job_to_api_dict(j) for j in list_jobs_on_disk()]
+        for d in jobs:
+            jid = d["id"]
+            if jid == current:
+                d["queue_position"] = 0
+            elif jid in queue:
+                d["queue_position"] = queue.index(jid) + 1
+            else:
+                d["queue_position"] = None
+        return jobs
 
     def get_job_dict(self, job_id: str) -> dict[str, Any] | None:
         m = JobMeta.load(job_id)
         if not m:
             return None
-        return job_to_api_dict(m)
+        d = job_to_api_dict(m)
+        with self._lock:
+            queue = list(self._queue)
+            current = self._current_job_id
+        if job_id == current:
+            d["queue_position"] = 0
+        elif job_id in queue:
+            d["queue_position"] = queue.index(job_id) + 1
+        else:
+            d["queue_position"] = None
+        return d
 
     def _periodic_cleanup_loop(self) -> None:
         while self._running:
@@ -218,7 +252,12 @@ class JobManager:
             if not job_id:
                 time.sleep(0.5)
                 continue
-            self._process_job(job_id)
+            try:
+                self._process_job(job_id)
+            except Exception:
+                log.exception("Encoder worker failed for job %s", job_id)
+                with self._lock:
+                    self._current_job_id = None
 
     def _should_abort(self, job_id: str) -> bool:
         ev = self._cancel_flags.get(job_id)
@@ -229,7 +268,8 @@ class JobManager:
         if not meta or meta.status != "queued":
             return
         cfg = self._get_config()
-        self._current_job_id = job_id
+        with self._lock:
+            self._current_job_id = job_id
         meta.waiting_external_ffmpeg = True
         meta.status = "waiting_external_ffmpeg"
         meta.save()
@@ -272,25 +312,26 @@ class JobManager:
             self._notify_job(job_id)
 
             log_path = meta.path() / "logs" / f"encode_attempt_{attempt}.log"
-            speed_samples: list[float] = []
+            last_progress_save = 0.0
 
             def on_progress(pct: float, line: str) -> None:
+                nonlocal last_progress_save
+                now = time.monotonic()
+                if pct < 100 and now - last_progress_save < 0.75:
+                    return
+                last_progress_save = now
                 m2 = JobMeta.load(job_id)
                 if not m2:
                     return
                 m2.encode_percent = pct
-                if duration and duration > 0:
-                    t = pct / 100.0 * duration
-                    # parse speed from line like speed=1.2x
-                    import re
+                import re
 
-                    sm = re.search(r"speed=\s*([\d.]+)x", line)
-                    if sm:
-                        try:
-                            m2.speed_x = float(sm.group(1))
-                            speed_samples.append(m2.speed_x)
-                        except ValueError:
-                            pass
+                sm = re.search(r"speed=\s*([\d.]+)x", line)
+                if sm:
+                    try:
+                        m2.speed_x = float(sm.group(1))
+                    except ValueError:
+                        pass
                 m2.save()
                 self._notify_job(job_id)
 

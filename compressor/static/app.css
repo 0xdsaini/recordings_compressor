@@ -8,6 +8,7 @@
   --danger: #f07178;
   --warn: #e6c07b;
   --ok: #98c379;
+  --encode: #61afef;
 }
 
 * { box-sizing: border-box; }
@@ -27,11 +28,28 @@ body {
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
 }
 h1 { font-size: 1.35rem; margin: 0; font-weight: 650; }
 h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600; }
 .sub, .hint, .meta, .empty { color: var(--muted); font-size: 0.875rem; margin: 0.25rem 0; }
+
+.intro {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1rem 1rem 1.25rem;
+  margin-bottom: 1rem;
+}
+.intro-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.intro-list li { margin-bottom: 0.45rem; }
+.intro-list strong { color: var(--text); font-weight: 600; }
+.intro-list code { font-size: 0.85em; color: var(--accent); }
 
 .disk-meter {
   font-size: 0.8rem;
@@ -67,6 +85,17 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
 .drop-title { font-weight: 600; }
 .drop-hint { font-size: 0.85rem; color: var(--muted); margin-top: 0.35rem; }
 
+.upload-queue { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 0.75rem; }
+.upload-row {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+}
+.upload-row.done { border-left-color: var(--ok); opacity: 0.85; }
+.upload-row.error { border-left-color: var(--danger); }
+
 .bar {
   height: 8px;
   background: var(--bg);
@@ -74,16 +103,17 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
   overflow: hidden;
   margin: 0.5rem 0;
 }
+.bar.thin { height: 5px; margin: 0.35rem 0; }
 .fill {
   height: 100%;
   width: 0%;
   background: var(--accent);
   transition: width 0.25s ease;
 }
-.fill.encode { background: #61afef; }
+.fill.encode { background: var(--encode); }
 
-.fname { font-weight: 600; word-break: break-all; }
-.status { margin: 0.35rem 0; }
+.fname { font-weight: 600; word-break: break-all; font-size: 0.95rem; }
+.status-line { margin: 0.25rem 0; font-size: 0.875rem; color: var(--muted); }
 
 .btn {
   border: none;
@@ -94,7 +124,7 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
   margin-right: 0.5rem;
   margin-top: 0.35rem;
 }
-.btn.primary { background: var(--accent); color: #0a0f14; font-weight: 600; }
+.btn.primary { background: var(--accent); color: #0a0f14; font-weight: 600; text-decoration: none; display: inline-block; }
 .btn.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .btn.danger { background: transparent; border: 1px solid var(--danger); color: var(--danger); }
 
@@ -105,20 +135,47 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
   padding: 0.75rem;
   background: var(--bg);
 }
-.job-item .row { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.job-item.state-ready {
+  border-color: #3d5c45;
+  background: #121a16;
+}
+.job-item.state-encoding {
+  border-color: var(--encode);
+  box-shadow: 0 0 0 1px rgba(97, 175, 239, 0.25);
+}
+.job-item.state-waiting {
+  border-color: var(--warn);
+  border-style: dashed;
+}
+.job-item.state-queued {
+  border-color: #3a4250;
+  opacity: 0.92;
+}
+.job-item.state-uploading {
+  border-left: 3px solid var(--accent);
+}
+.job-item.state-failed,
+.job-item.state-cancelled {
+  border-color: #5a3a3f;
+}
+
+.job-item .row { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
 .badge {
   font-size: 0.7rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  padding: 0.15rem 0.45rem;
+  padding: 0.2rem 0.5rem;
   border-radius: 4px;
   background: var(--border);
+  white-space: nowrap;
 }
 .badge.ready { background: #2d4a3e; color: var(--ok); }
 .badge.failed, .badge.cancelled { background: #4a2d32; color: var(--danger); }
-.badge.encoding, .badge.queued, .badge.waiting_external_ffmpeg, .badge.uploading {
-  background: #2d3a4a; color: #61afef;
-}
+.badge.encoding { background: #234a66; color: var(--encode); }
+.badge.queued { background: #2a3038; color: var(--muted); }
+.badge.waiting_external_ffmpeg { background: #4a4028; color: var(--warn); }
+.badge.uploading { background: #1f4a44; color: var(--accent); }
+
 .err { color: var(--danger); font-size: 0.8rem; margin-top: 0.35rem; }
 
 .hidden { display: none !important; }

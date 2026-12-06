@@ -38,6 +38,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             "min_free_disk_gb": cfg.min_free_disk_gb,
             "current_job_id": stats["current_job_id"],
             "queue_length": len(stats["queue"]),
+            "queue_ids": stats["queue"],
         }
 
     @app.get("/api/files")
@@ -139,8 +140,8 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
                 if job["status"] in ("ready", "failed", "cancelled"):
                     await asyncio.sleep(2)
                     break
-                jm.wait_event(1.0)
-                await asyncio.sleep(0.2)
+                # Never call threading wait here — it blocks the asyncio loop and stalls uploads.
+                await asyncio.sleep(1.0)
 
         return StreamingResponse(gen(), media_type="text/event-stream")
 

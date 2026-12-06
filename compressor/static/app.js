@@ -1,6 +1,10 @@
 const CHUNK = 16 * 1024 * 1024;
-let activeJobId = null;
-let uploadEs = null;
+
+/** @type {{ file: File, id: string, row: HTMLElement }[]} */
+const clientUploadQueue = [];
+let uploadWorkerRunning = false;
+let refreshTimer = null;
+let encodePollTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -21,11 +25,8 @@ function expiresIn(iso) {
 
 function etaEncode(job) {
   if (job.status !== "encoding" || !job.speed_x || job.encode_percent <= 0) return "";
-  const remaining = (100 - job.encode_percent) / 100;
-  const durGuess = job.encode_percent > 0 ? remaining / (job.encode_percent / 100) : null;
-  if (durGuess == null) return "";
-  const sec = durGuess * (100 / Math.max(job.speed_x, 0.1)) * (job.encode_percent / 100);
-  const m = Math.round(sec / 60);
+  const remaining_frac = (100 - job.encode_percent) / 100;
+  const m = Math.round((remaining_frac / Math.max(job.speed_x, 0.1)) * 8);
   if (m < 1) return "ETA < 1 min";
   return `ETA ~${m} min`;
 }
@@ -44,18 +45,37 @@ async function refreshSystem() {
   el.textContent = `${free} GB free / ${s.disk_total_gb} GB`;
   el.classList.toggle("low", free < s.min_free_disk_gb);
   $("maxGb").textContent = s.max_file_gb;
+  $("maxGbIntro").textContent = s.max_file_gb;
   $("pausedBanner").classList.toggle("hidden", !s.paused);
   return s;
 }
 
-function statusLabel(st) {
-  if (st === "waiting_external_ffmpeg") return "Waiting for other ffmpeg on this PC…";
+function statusLabel(job) {
+  const st = job.status;
+  if (st === "waiting_external_ffmpeg") return "Waiting for other ffmpeg";
+  if (st === "queued" && job.queue_position != null) {
+    return `In queue (#${job.queue_position})`;
+  }
+  if (st === "encoding") return "Encoding now";
+  if (st === "uploading") return "Uploading";
   return st.replace(/_/g, " ");
+}
+
+function jobRowClass(job) {
+  const st = job.status;
+  if (st === "ready") return "state-ready";
+  if (st === "encoding") return "state-encoding";
+  if (st === "waiting_external_ffmpeg") return "state-waiting";
+  if (st === "queued") return "state-queued";
+  if (st === "uploading") return "state-uploading";
+  if (st === "failed") return "state-failed";
+  if (st === "cancelled") return "state-cancelled";
+  return "";
 }
 
 function renderJobItem(job) {
   const div = document.createElement("div");
-  div.className = "job-item";
+  div.className = `job-item ${jobRowClass(job)}`;
   const inp = job.input_bytes || job.upload_bytes || 0;
   const out = job.output_bytes || 0;
   let actions = "";
@@ -66,26 +86,63 @@ function renderJobItem(job) {
     actions += `<button type="button" class="btn danger" data-cancel="${job.id}">Cancel</button>`;
   }
   actions += `<button type="button" class="btn ghost" data-delete="${job.id}">Delete</button>`;
+
   let err = "";
   if (job.error) {
     const pct = job.failed_at_percent != null ? ` at ${fmtPct(job.failed_at_percent)}` : "";
-    err = `<p class="err">${job.error}${pct}</p>`;
+    err = `<p class="err">${escapeHtml(job.error)}${pct}</p>`;
   }
-  const prog =
-    job.status === "encoding" || job.status === "waiting_external_ffmpeg"
-      ? ` · ${fmtPct(job.encode_percent)} ${etaEncode(job)}`
-      : "";
+
+  let barHtml = "";
+  if (job.status === "encoding" || job.status === "waiting_external_ffmpeg") {
+    const w = job.status === "encoding" ? job.encode_percent : 0;
+    barHtml = `<div class="bar thin"><div class="fill encode" style="width:${Math.min(100, w)}%"></div></div>`;
+  }
+
+  const badgeClass = job.status;
+  const badgeText = statusLabel(job);
+
+  let metaExtra = "";
+  if (job.status === "encoding") {
+    metaExtra = ` · ${fmtPct(job.encode_percent)} ${etaEncode(job)}`;
+  } else if (job.status === "queued") {
+    metaExtra = job.queue_position ? ` · position ${job.queue_position} in line` : "";
+  }
+
   div.innerHTML = `
     <div class="row">
       <span class="fname">${escapeHtml(job.original_name)}</span>
-      <span class="badge ${job.status}">${job.status}</span>
+      <span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>
     </div>
-    <p class="meta">${fmtGb(inp)}${out ? " → " + fmtGb(out) : ""} · ${expiresIn(job.expires_at)}${prog}</p>
+    ${barHtml}
+    <p class="meta">${fmtGb(inp)}${out ? " → " + fmtGb(out) : ""} · ${expiresIn(job.expires_at)}${metaExtra}</p>
     ${err}
     <div>${actions}</div>`;
+
   div.querySelector("[data-delete]")?.addEventListener("click", () => deleteJob(job.id));
   div.querySelector("[data-cancel]")?.addEventListener("click", () => cancelJob(job.id));
+
   return div;
+}
+
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refreshList().catch(() => {});
+  }, 500);
+}
+
+function updateEncodePoll(jobs) {
+  const active = jobs.some((j) =>
+    ["encoding", "waiting_external_ffmpeg", "queued", "uploading"].includes(j.status)
+  );
+  if (active && !encodePollTimer) {
+    encodePollTimer = setInterval(() => refreshList().catch(() => {}), 2000);
+  } else if (!active && encodePollTimer) {
+    clearInterval(encodePollTimer);
+    encodePollTimer = null;
+  }
 }
 
 function escapeHtml(s) {
@@ -99,52 +156,10 @@ async function refreshList() {
   const list = $("jobList");
   list.innerHTML = "";
   $("emptyList").classList.toggle("hidden", jobs.length > 0);
-  let track = null;
   for (const job of jobs) {
     list.appendChild(renderJobItem(job));
-    if (["uploading", "queued", "waiting_external_ffmpeg", "encoding"].includes(job.status)) {
-      track = job;
-    }
   }
-  updateActivePanel(track);
-}
-
-function updateActivePanel(job) {
-  const panel = $("activePanel");
-  if (!job) {
-    panel.classList.add("hidden");
-    return;
-  }
-  panel.classList.remove("hidden");
-  $("activeName").textContent = job.original_name;
-  $("activeStatus").textContent = statusLabel(job.status) + (job.attempt ? ` (attempt ${job.attempt}/3)` : "");
-  $("encodeBar").style.width = fmtPct(job.encode_percent);
-  $("activeMeta").textContent =
-    (job.status === "encoding" ? fmtPct(job.encode_percent) + " " + etaEncode(job) : statusLabel(job.status));
-  activeJobId = job.id;
-  $("cancelBtn").onclick = () => cancelJob(job.id);
-  subscribeEvents(job.id);
-}
-
-function subscribeEvents(jobId) {
-  if (uploadEs) return;
-  if (window._sseJob === jobId && window._sse) return;
-  window._sse?.close();
-  window._sseJob = jobId;
-  window._sse = new EventSource(`/api/jobs/${jobId}/events`);
-  window._sse.onmessage = (ev) => {
-    const data = JSON.parse(ev.data);
-    if (data.gone) {
-      window._sse.close();
-      window._sse = null;
-      refreshList();
-      return;
-    }
-    if (data.job) {
-      updateActivePanel(data.job);
-      refreshList();
-    }
-  };
+  updateEncodePoll(jobs);
 }
 
 async function cancelJob(id) {
@@ -159,7 +174,24 @@ async function deleteJob(id) {
   refreshList();
 }
 
-async function uploadFile(file) {
+function ensureUploadRow(localId, fileName) {
+  const queue = $("uploadQueue");
+  queue.classList.remove("hidden");
+  const row = document.createElement("div");
+  row.className = "upload-row";
+  row.dataset.localId = localId;
+  row.innerHTML = `
+    <p class="fname">${escapeHtml(fileName)}</p>
+    <div class="bar"><div class="fill"></div></div>
+    <p class="meta upload-meta">Waiting…</p>`;
+  queue.appendChild(row);
+  return row;
+}
+
+async function uploadFile(file, localId) {
+  const row = clientUploadQueue.find((x) => x.id === localId)?.row;
+  const bar = row?.querySelector(".fill");
+  const metaEl = row?.querySelector(".upload-meta");
   const total = file.size;
   const { job: created } = await api("/api/jobs", {
     method: "POST",
@@ -167,57 +199,89 @@ async function uploadFile(file) {
     body: JSON.stringify({ filename: file.name, total_bytes: total }),
   });
   const jobId = created.id;
-  $("uploadPanel").classList.remove("hidden");
-  $("uploadName").textContent = file.name;
   let offset = 0;
   const t0 = Date.now();
   while (offset < total) {
     const chunk = file.slice(offset, offset + CHUNK);
     const buf = await chunk.arrayBuffer();
-    await fetch(`/api/jobs/${jobId}/upload`, {
+    const resp = await fetch(`/api/jobs/${jobId}/upload`, {
       method: "PATCH",
       headers: { "upload-offset": String(offset) },
       body: buf,
-    }).then((r) => {
-      if (!r.ok) throw new Error("Upload failed");
-      return r.json();
     });
+    if (!resp.ok) {
+      const j = await resp.json().catch(() => ({}));
+      throw new Error(j.detail || "Upload failed");
+    }
     offset += buf.byteLength;
     const pct = (offset / total) * 100;
-    $("uploadBar").style.width = pct + "%";
+    if (bar) bar.style.width = pct + "%";
     const elapsed = (Date.now() - t0) / 1000;
     const bps = offset / Math.max(elapsed, 0.1);
     const left = (total - offset) / bps;
     const eta = left > 60 ? `~${Math.round(left / 60)} min left` : `~${Math.round(left)}s left`;
-    $("uploadMeta").textContent = `${fmtPct(pct)} · ${fmtGb(offset)} / ${fmtGb(total)} · ${eta}`;
+    if (metaEl) {
+      metaEl.textContent = `Uploading ${fmtPct(pct)} · ${fmtGb(offset)} / ${fmtGb(total)} · ${eta}`;
+    }
   }
   await api(`/api/jobs/${jobId}/finalize`, { method: "POST" });
-  $("uploadPanel").classList.add("hidden");
-  $("uploadBar").style.width = "0%";
+  if (row) {
+    row.classList.add("done");
+    if (metaEl) metaEl.textContent = "Upload complete — queued for encoding";
+    if (bar) bar.style.width = "100%";
+  }
+  scheduleRefresh();
+}
+
+async function drainUploadQueue() {
+  if (uploadWorkerRunning) return;
+  uploadWorkerRunning = true;
+  while (clientUploadQueue.length > 0) {
+    const next = clientUploadQueue[0];
+    try {
+      await uploadFile(next.file, next.id);
+    } catch (err) {
+      next.row.classList.add("error");
+      const metaEl = next.row.querySelector(".upload-meta");
+      if (metaEl) metaEl.textContent = err.message || "Upload failed";
+    }
+    clientUploadQueue.shift();
+  }
+  uploadWorkerRunning = false;
+  if ($("uploadQueue").children.length === 0) {
+    $("uploadQueue").classList.add("hidden");
+  }
   refreshList();
+}
+
+function enqueueFiles(fileList) {
+  const files = Array.from(fileList).filter((f) => f.size > 0);
+  if (!files.length) return;
+  for (const file of files) {
+    const localId = crypto.randomUUID();
+    const row = ensureUploadRow(localId, file.name);
+    clientUploadQueue.push({ file, id: localId, row });
+  }
+  drainUploadQueue().catch((err) => alert(err.message));
 }
 
 const drop = $("dropZone");
 const input = $("fileInput");
 
 drop.addEventListener("click", () => input.click());
-drop.addEventListener("dragover", (e) => {
-  e.preventDefault();
-});
+drop.addEventListener("dragover", (e) => e.preventDefault());
 drop.addEventListener("drop", (e) => {
   e.preventDefault();
-  const f = e.dataTransfer.files[0];
-  if (f) uploadFile(f).catch((err) => alert(err.message));
+  enqueueFiles(e.dataTransfer.files);
 });
 input.addEventListener("change", () => {
-  const f = input.files[0];
-  if (f) uploadFile(f).catch((err) => alert(err.message));
+  enqueueFiles(input.files);
   input.value = "";
 });
 
 setInterval(() => {
   refreshSystem().catch(() => {});
-  refreshList().catch(() => {});
-}, 4000);
+  if (!encodePollTimer) refreshList().catch(() => {});
+}, 5000);
 refreshSystem();
 refreshList();
