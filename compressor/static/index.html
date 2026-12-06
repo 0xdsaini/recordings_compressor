@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desktop Compressor</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Desktop Compressor</h1>
+      <p class="sub">Encode on your powerful PC · H.265 · original audio</p>
+    </div>
+    <div class="disk-meter" id="diskMeter">Disk —</div>
+  </header>
+
+  <section class="upload-card">
+    <label class="drop" id="dropZone">
+      <input type="file" id="fileInput" accept=".mov,.mp4,.mkv,.avi,.m4v,.webm,video/*" hidden />
+      <span class="drop-title">Tap or drop a video</span>
+      <span class="drop-hint">Up to <span id="maxGb">25</span> GB · chunked upload</span>
+    </label>
+    <div id="uploadPanel" class="hidden">
+      <p class="fname" id="uploadName"></p>
+      <div class="bar"><div class="fill" id="uploadBar"></div></div>
+      <p class="meta" id="uploadMeta"></p>
+    </div>
+  </section>
+
+  <section class="active hidden" id="activePanel">
+    <h2>Current job</h2>
+    <p class="fname" id="activeName"></p>
+    <p class="status" id="activeStatus"></p>
+    <div class="bar"><div class="fill encode" id="encodeBar"></div></div>
+    <p class="meta" id="activeMeta"></p>
+    <button type="button" class="btn danger" id="cancelBtn">Cancel</button>
+  </section>
+
+  <section>
+    <h2>Files on server</h2>
+    <p class="hint">Only what exists on disk · auto-removed after 7 days</p>
+    <div id="jobList" class="job-list"></div>
+    <p id="emptyList" class="empty">Nothing stored right now.</p>
+  </section>
+
+  <footer>
+    <span id="pausedBanner" class="paused hidden">Uploads paused by server</span>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>
