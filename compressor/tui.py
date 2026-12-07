@@ -130,7 +130,8 @@ class CompressorApp(App[None]):
         self.stop_server = stop_server
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        # Default Textual icon (U+2B58) often shows as a tofu codepoint box in Linux terminals.
+        yield Header(icon=">")
         yield VerticalScroll(Static(id="status", markup=True), id="scroll")
         yield Footer()
 
