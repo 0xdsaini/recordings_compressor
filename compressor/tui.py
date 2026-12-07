@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, Static
 
 from compressor.config import AppConfig, save_config
-from compressor.job_meta import list_jobs_on_disk
+from compressor.job_meta import JobMeta, list_jobs_on_disk
 
 
 def local_url(cfg: AppConfig) -> str:
@@ -138,8 +138,6 @@ class CompressorApp(App[None]):
         self.set_interval(1, self.refresh_view)
 
     def refresh_view(self) -> None:
-        from compressor.job_meta import JobMeta
-
         cfg = self.get_config()
         free, total = self.jm.disk_usage()
         stats = self.jm.get_stats()
@@ -150,12 +148,9 @@ class CompressorApp(App[None]):
             f"[bold]Disk[/] {free:.1f} GB free / {total:.1f} GB total",
             f"Paused: {cfg.paused}  |  Processed: {stats['processed']}  Failed: {stats['failed']}",
         ]
-        parked_id = stats.get("parked_job_id")
         if stats.get("pipeline_frozen"):
-            lines.append(
-                f"[yellow]Pipeline paused[/]"
-                + (f" — parked job {parked_id[:8]}…" if parked_id else "")
-            )
+            n = len(stats.get("parked_job_ids") or [])
+            lines.append(f"[yellow]Pipeline paused[/] ({n}/2 in memory)")
         cur = stats["current_job_id"]
         if cur:
             m = JobMeta.load(cur)
@@ -167,17 +162,18 @@ class CompressorApp(App[None]):
                     f"[bold cyan]Encoding[/] {m.original_name} @ {m.encode_percent:.1f}% "
                     f"(attempt {m.attempt}) — {st}"
                 )
-        elif parked_id:
-            m = JobMeta.load(parked_id)
-            if m:
-                lines.append(
-                    f"[bold cyan]Parked[/] {m.original_name} @ {m.encode_percent:.1f}% "
-                    f"(attempt {m.attempt})"
-                )
-            else:
-                lines.append("[green]Encoder idle[/]")
         else:
-            lines.append("[green]Encoder idle[/]")
+            shown_paused = False
+            for jid in stats.get("parked_job_ids") or []:
+                m = JobMeta.load(jid)
+                if m:
+                    shown_paused = True
+                    lines.append(
+                        f"[bold cyan]Paused[/] {m.original_name} @ {m.encode_percent:.1f}% "
+                        f"(attempt {m.attempt})"
+                    )
+            if not shown_paused:
+                lines.append("[green]Encoder idle[/]")
         q = stats["queue"]
         if q:
             lines.append(f"[yellow]Queue ({len(q)})[/]")

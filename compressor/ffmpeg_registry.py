@@ -13,7 +13,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from compressor.job_meta import list_jobs_on_disk
 from compressor.paths import FFMPEG_REGISTRY_PATH, JOBS_DIR, job_dir
 
 log = logging.getLogger("compressor.ffmpeg_registry")
@@ -218,26 +217,17 @@ def reap_all_registered() -> int:
     return killed
 
 
-def reconcile_stranded_job_statuses() -> int:
-    """Reset in-flight job statuses after supervisor restart."""
-    n = 0
-    for meta in list_jobs_on_disk():
-        if meta.status in ("waiting_external_ffmpeg", "encoding"):
-            meta.status = "queued"
-            meta.waiting_external_ffmpeg = False
-            meta.save()
-            n += 1
-    return n
+def clear_registry_file() -> None:
+    if FFMPEG_REGISTRY_PATH.exists():
+        FFMPEG_REGISTRY_PATH.unlink(missing_ok=True)
 
 
-def startup_reap_and_reconcile() -> str:
+def startup_reap_ffmpeg() -> int:
+    """Kill leftover compressor ffmpeg processes. Returns kill attempts."""
     reaped = reap_all_registered()
-    reset = reconcile_stranded_job_statuses()
     extra = _reap_orphan_job_ffmpegs()
-    return (
-        f"ffmpeg registry: reaped {reaped} registered, "
-        f"{extra} orphan job cmdline match(es), reset {reset} stranded job(s)"
-    )
+    clear_registry_file()
+    return reaped + extra
 
 
 def _reap_orphan_job_ffmpegs() -> int:

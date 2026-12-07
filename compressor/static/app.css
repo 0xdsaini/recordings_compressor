@@ -125,6 +125,13 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
   margin-top: 0.35rem;
 }
 .btn.primary { background: var(--accent); color: #0a0f14; font-weight: 600; text-decoration: none; display: inline-block; }
+.btn.primary.disabled,
+.btn.primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.slot-lost { display: inline-block; margin-top: 0.35rem; font-style: italic; }
 .btn.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .btn.danger { background: transparent; border: 1px solid var(--danger); color: var(--danger); }
 

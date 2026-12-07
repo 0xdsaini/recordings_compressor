@@ -39,7 +39,10 @@
     <div class="pipeline-bar">
       <button type="button" id="pauseAllBtn" class="btn ghost hidden">Pause all encoding</button>
       <p id="frozenBanner" class="frozen-banner hidden">
-        Encoding paused. Pick a file below and tap <strong>Run this one first</strong> (including newly uploaded files once upload finishes).
+        Encoding paused. Up to <strong>two</strong> files can stay paused in memory — use <strong>Resume</strong> or <strong>Run this one first</strong> below.
+      </p>
+      <p id="frozenSlotsBanner" class="frozen-banner hidden">
+        Two encodes are already paused (max). <strong>Resume</strong> one or <strong>Cancel</strong> a paused job before starting another.
       </p>
       <p id="frozenBusyBanner" class="frozen-busy hidden">
         A file is encoding — wait for it to finish before choosing another.

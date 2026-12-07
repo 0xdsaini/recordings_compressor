@@ -15,13 +15,15 @@ from compressor.encoder import EncodeOutcome, FfmpegProcess, probe_duration
 from compressor.external_ffmpeg import wait_for_no_external_ffmpeg
 from compressor.ffmpeg_registry import (
     registered_pids,
-    startup_reap_and_reconcile,
     reap_all_registered,
+    startup_reap_ffmpeg,
 )
 from compressor.job_meta import JobMeta, job_to_api_dict, list_jobs_on_disk
 from compressor.paths import JOBS_DIR, LOGS_DIR, ensure_data_dirs
 
 log = logging.getLogger("compressor.jobs")
+
+MAX_PARKED_ENCODES = 2
 
 
 @dataclass
@@ -49,9 +51,10 @@ class JobManager:
         self._last_startup_cleanup = ""
         self._pipeline_frozen = False
         self._park_requested = False
-        self._parked: ParkedEncode | None = None
+        self._parked: dict[str, ParkedEncode] = {}
+        self._parked_order: list[str] = []
         self._pending_run_first: str | None = None
-        self._pending_resume_parked: bool = False
+        self._pending_resume_job_id: str | None = None
         self._worker_wake = threading.Event()
         ensure_data_dirs()
 
@@ -60,10 +63,66 @@ class JobManager:
 
     def pipeline_state(self) -> dict[str, Any]:
         with self._lock:
+            parked_ids = list(self._parked_order)
             return {
                 "pipeline_frozen": self._pipeline_frozen,
-                "parked_job_id": self._parked.job_id if self._parked else None,
+                "parked_job_ids": parked_ids,
+                "max_parked_slots": MAX_PARKED_ENCODES,
+                "parked_slots_full": len(self._parked) >= MAX_PARKED_ENCODES,
             }
+
+    def _kill_all_parked(self) -> None:
+        for pe in list(self._parked.values()):
+            pe.ffmpeg.kill()
+
+    def _remove_parked(self, job_id: str) -> None:
+        self._parked.pop(job_id, None)
+        if job_id in self._parked_order:
+            self._parked_order.remove(job_id)
+
+    def _clear_all_parked(self) -> None:
+        self._parked.clear()
+        self._parked_order.clear()
+
+    def _first_parked_job_id(self) -> str | None:
+        for jid in self._parked_order:
+            if jid in self._parked:
+                return jid
+        return None
+
+    def _schedule_auto_continue(self) -> None:
+        with self._lock:
+            next_parked = self._first_parked_job_id()
+            if next_parked:
+                self._pending_resume_job_id = next_parked
+                self._pipeline_frozen = False
+                self._park_requested = False
+            elif self._queue or not self._parked:
+                self._pipeline_frozen = False
+                self._park_requested = False
+        self._worker_wake.set()
+
+    def _enrich_job_dict(
+        self,
+        d: dict[str, Any],
+        *,
+        current: str | None,
+        queue: list[str],
+        parked_ids: set[str],
+        frozen: bool,
+    ) -> None:
+        jid = d["id"]
+        if jid == current:
+            d["queue_position"] = 0
+        elif jid in queue:
+            d["queue_position"] = queue.index(jid) + 1
+        else:
+            d["queue_position"] = None
+        n_parked = len(parked_ids)
+        can_act = frozen and not current
+        d["can_resume"] = can_act and jid in parked_ids
+        d["can_run_first"] = can_act and d["status"] == "queued" and n_parked < MAX_PARKED_ENCODES
+        d["pause_slot_lost"] = d["status"] == "paused" and jid not in parked_ids
 
     def _reconcile_queued_jobs(self) -> None:
         with self._lock:
@@ -82,12 +141,24 @@ class JobManager:
         cfg = self._get_config()
         removed = expire_jobs(cfg.job_retention_days)
         log_removed = expire_global_logs(cfg.log_retention_days)
-        log.debug(startup_reap_and_reconcile())
-        self._last_startup_cleanup = (
-            f"Startup cleanup: {len(removed)} job(s), {log_removed} global log file(s)"
+        reaped = startup_reap_ffmpeg()
+        log.debug("Startup ffmpeg reap: %s process(es)", reaped)
+        wipe_all_jobs()
+        with self._lock:
+            self._queue.clear()
+            self._clear_all_parked()
+            self._current_job_id = None
+            self._pipeline_frozen = False
+            self._pending_run_first = None
+            self._pending_resume_job_id = None
+        self._cancel_flags.clear()
+        self._last_startup_cleanup = "Startup: cleared all jobs (fresh session)"
+        log.info(
+            "%s · expired %s job(s) before wipe, %s log file(s)",
+            self._last_startup_cleanup,
+            len(removed),
+            log_removed,
         )
-        log.info(self._last_startup_cleanup)
-        self._reconcile_queued_jobs()
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="encode-worker")
         self._worker.start()
         threading.Thread(target=self._periodic_cleanup_loop, daemon=True, name="cleanup").start()
@@ -95,8 +166,7 @@ class JobManager:
     def stop_worker(self) -> None:
         self._running = False
         self._ffmpeg.kill()
-        if self._parked:
-            self._parked.ffmpeg.kill()
+        self._kill_all_parked()
         reap_all_registered()
         self._worker_wake.set()
         with self._lock:
@@ -114,7 +184,7 @@ class JobManager:
                 "queue": list(self._queue),
                 "current_job_id": self._current_job_id,
                 "pipeline_frozen": self._pipeline_frozen,
-                "parked_job_id": self._parked.job_id if self._parked else None,
+                "parked_job_ids": list(self._parked_order),
             }
 
     def disk_usage(self) -> tuple[float, float]:
@@ -128,8 +198,9 @@ class JobManager:
 
     def _ignore_ffmpeg_pids(self) -> set[int]:
         pids: set[int] = set(registered_pids())
-        if self._parked and self._parked.ffmpeg.pid:
-            pids.add(self._parked.ffmpeg.pid)
+        for pe in self._parked.values():
+            if pe.ffmpeg.pid:
+                pids.add(pe.ffmpeg.pid)
         if self._ffmpeg.pid:
             pids.add(self._ffmpeg.pid)
         return pids
@@ -141,6 +212,14 @@ class JobManager:
                 if cur:
                     meta = JobMeta.load(cur)
                     if meta and meta.status == "encoding":
+                        if (
+                            cur not in self._parked
+                            and len(self._parked) >= MAX_PARKED_ENCODES
+                        ):
+                            raise ValueError(
+                                "Two files are already paused in memory. "
+                                "Resume or cancel one before pausing another."
+                            )
                         self._park_requested = True
                         self._notify_job(cur)
                         return
@@ -149,6 +228,14 @@ class JobManager:
             if cur:
                 meta = JobMeta.load(cur)
                 if meta and meta.status == "encoding":
+                    if (
+                        cur not in self._parked
+                        and len(self._parked) >= MAX_PARKED_ENCODES
+                    ):
+                        raise ValueError(
+                            "Two files are already paused in memory. "
+                            "Resume or cancel one before pausing another."
+                        )
                     self._park_requested = True
                 elif meta and meta.status == "waiting_external_ffmpeg":
                     meta.status = "queued"
@@ -157,8 +244,6 @@ class JobManager:
                     if cur not in self._queue:
                         self._queue.insert(0, cur)
                     self._current_job_id = None
-            elif self._parked:
-                pass
         self._notify_job(cur or "")
 
     def run_job_first(self, job_id: str) -> None:
@@ -172,11 +257,21 @@ class JobManager:
             if not self._pipeline_frozen:
                 raise ValueError("Pause all encoding first")
 
-            if self._parked and self._parked.job_id == job_id:
+            if job_id in self._parked:
                 self._pipeline_frozen = False
                 self._park_requested = False
-                self._pending_resume_parked = True
+                self._pending_resume_job_id = job_id
+            elif meta.status == "paused":
+                raise ValueError(
+                    "This pause cannot be resumed (session was restarted or slot was lost). "
+                    "Cancel the job to continue."
+                )
             else:
+                if len(self._parked) >= MAX_PARKED_ENCODES:
+                    raise ValueError(
+                        "Two files are already paused. "
+                        "Resume one or cancel a paused encode before starting another."
+                    )
                 if job_id in self._queue:
                     self._queue.remove(job_id)
                 if self._pending_run_first or self._current_job_id:
@@ -245,9 +340,6 @@ class JobManager:
         self._notify_job(job_id)
         return meta
 
-    def _clear_parked(self) -> None:
-        self._parked = None
-
     def cancel_job(self, job_id: str) -> None:
         meta = JobMeta.load(job_id)
         if not meta:
@@ -259,12 +351,15 @@ class JobManager:
                 self._queue.remove(job_id)
             if self._current_job_id == job_id:
                 self._ffmpeg.kill()
-            if self._parked and self._parked.job_id == job_id:
-                self._parked.ffmpeg.kill()
-                self._clear_parked()
-                self._pipeline_frozen = False
+            if job_id in self._parked:
+                self._parked[job_id].ffmpeg.kill()
+                self._remove_parked(job_id)
+                if not self._parked and not self._current_job_id:
+                    self._pipeline_frozen = False
             if self._pending_run_first == job_id:
                 self._pending_run_first = None
+            if self._pending_resume_job_id == job_id:
+                self._pending_resume_job_id = None
         if meta.status == "uploading":
             remove_job_folder(job_id)
             return
@@ -284,24 +379,26 @@ class JobManager:
                 self._queue.remove(job_id)
             if self._current_job_id == job_id:
                 self._ffmpeg.kill()
-            if self._parked and self._parked.job_id == job_id:
-                self._parked.ffmpeg.kill()
-                self._clear_parked()
-                self._pipeline_frozen = False
+            if job_id in self._parked:
+                self._parked[job_id].ffmpeg.kill()
+                self._remove_parked(job_id)
+                if not self._parked and not self._current_job_id:
+                    self._pipeline_frozen = False
             if self._pending_run_first == job_id:
                 self._pending_run_first = None
+            if self._pending_resume_job_id == job_id:
+                self._pending_resume_job_id = None
         remove_job_folder(job_id)
         self._notify_job(job_id)
 
     def quit_delete_all_jobs(self) -> None:
         self._ffmpeg.kill()
-        if self._parked:
-            self._parked.ffmpeg.kill()
+        self._kill_all_parked()
         reap_all_registered()
         with self._lock:
             self._queue.clear()
             self._pipeline_frozen = False
-            self._clear_parked()
+            self._clear_all_parked()
             for ev in self._cancel_flags.values():
                 ev.set()
         wipe_all_jobs()
@@ -317,15 +414,17 @@ class JobManager:
         with self._lock:
             queue = list(self._queue)
             current = self._current_job_id
+            parked_ids = set(self._parked.keys())
+            frozen = self._pipeline_frozen
         jobs = [job_to_api_dict(j) for j in list_jobs_on_disk()]
         for d in jobs:
-            jid = d["id"]
-            if jid == current:
-                d["queue_position"] = 0
-            elif jid in queue:
-                d["queue_position"] = queue.index(jid) + 1
-            else:
-                d["queue_position"] = None
+            self._enrich_job_dict(
+                d,
+                current=current,
+                queue=queue,
+                parked_ids=parked_ids,
+                frozen=frozen,
+            )
         return jobs
 
     def get_job_dict(self, job_id: str) -> dict[str, Any] | None:
@@ -336,12 +435,15 @@ class JobManager:
         with self._lock:
             queue = list(self._queue)
             current = self._current_job_id
-        if job_id == current:
-            d["queue_position"] = 0
-        elif job_id in queue:
-            d["queue_position"] = queue.index(job_id) + 1
-        else:
-            d["queue_position"] = None
+            parked_ids = set(self._parked.keys())
+            frozen = self._pipeline_frozen
+        self._enrich_job_dict(
+            d,
+            current=current,
+            queue=queue,
+            parked_ids=parked_ids,
+            frozen=frozen,
+        )
         return d
 
     def _periodic_cleanup_loop(self) -> None:
@@ -357,13 +459,10 @@ class JobManager:
             run_first = False
             parked: ParkedEncode | None = None
             with self._lock:
-                if self._pending_resume_parked:
-                    self._pending_resume_parked = False
-                    parked = self._parked
-                else:
-                    parked = None
-                if parked:
-                    pass
+                if self._pending_resume_job_id:
+                    rid = self._pending_resume_job_id
+                    self._pending_resume_job_id = None
+                    parked = self._parked.get(rid)
                 elif self._pending_run_first:
                     job_id = self._pending_run_first
                     self._pending_run_first = None
@@ -376,8 +475,9 @@ class JobManager:
                 except Exception:
                     log.exception("Resume parked encode failed")
                     with self._lock:
-                        self._clear_parked()
-                        self._pipeline_frozen = False
+                        self._remove_parked(parked.job_id)
+                        if not self._parked:
+                            self._pipeline_frozen = False
                 continue
             if not job_id:
                 self._worker_wake.wait(timeout=0.5)
@@ -413,15 +513,24 @@ class JobManager:
             meta.save()
         ff = ffmpeg if ffmpeg is not None else self._ffmpeg
         with self._lock:
+            if (
+                job_id not in self._parked
+                and len(self._parked) >= MAX_PARKED_ENCODES
+            ):
+                log.error("Cannot park job %s: two pause slots already full", job_id)
+                ff.kill()
+                return
             self._park_requested = False
             self._pipeline_frozen = True
-            self._parked = ParkedEncode(
+            self._parked[job_id] = ParkedEncode(
                 job_id=job_id,
                 ffmpeg=ff,
                 attempt=attempt,
                 duration=duration,
                 log_path=log_path,
             )
+            if job_id not in self._parked_order:
+                self._parked_order.append(job_id)
             if ffmpeg is None:
                 self._ffmpeg = FfmpegProcess()
             self._current_job_id = None
@@ -431,8 +540,15 @@ class JobManager:
         job_id = parked.job_id
         meta = JobMeta.load(job_id)
         if not meta:
-            self._clear_parked()
+            with self._lock:
+                self._remove_parked(job_id)
             return
+        with self._lock:
+            parked_live = self._parked.pop(job_id, None)
+        if parked_live is None:
+            parked_live = parked
+        else:
+            parked = parked_live
         with self._lock:
             self._current_job_id = job_id
         meta.status = "encoding"
@@ -474,20 +590,8 @@ class JobManager:
 
         self._finalize_encode_outcome(job_id, outcome, reason, pct)
         with self._lock:
-            self._clear_parked()
             self._current_job_id = None
-            self._pipeline_frozen = False
-        self._worker_wake.set()
-
-    def _finish_after_interlude(self) -> None:
-        with self._lock:
-            parked = self._parked
-        if parked:
-            self._resume_parked_encode(parked)
-        else:
-            with self._lock:
-                self._pipeline_frozen = False
-            self._worker_wake.set()
+        self._schedule_auto_continue()
 
     def _finalize_encode_outcome(
         self,
@@ -610,8 +714,7 @@ class JobManager:
                 self._finalize_encode_outcome(job_id, outcome, reason, pct)
                 with self._lock:
                     self._current_job_id = None
-                if after_interlude:
-                    self._finish_after_interlude()
+                self._schedule_auto_continue()
                 return
 
             if outcome == EncodeOutcome.CANCELLED:
@@ -635,8 +738,7 @@ class JobManager:
         with self._lock:
             self._current_job_id = None
         self._notify_job(job_id)
-        if after_interlude:
-            self._finish_after_interlude()
+        self._schedule_auto_continue()
 
     def wait_event(self, timeout: float = 1.0) -> None:
         with self._broadcast_cv:

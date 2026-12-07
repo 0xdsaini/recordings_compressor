@@ -53,8 +53,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             "current_job_id": stats["current_job_id"],
             "queue_length": len(stats["queue"]),
             "queue_ids": stats["queue"],
-            "pipeline_frozen": stats["pipeline_frozen"],
-            "parked_job_id": stats["parked_job_id"],
+            **jm.pipeline_state(),
         }
 
     @app.post("/api/pipeline/pause")

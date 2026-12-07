@@ -8,6 +8,8 @@ let encodePollTimer = null;
 let pipelineFrozen = false;
 let encodingJobId = null;
 let canPickRunFirst = false;
+let parkedSlotsFull = false;
+let parkedCount = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -52,8 +54,17 @@ async function refreshSystem() {
   $("pausedBanner").classList.toggle("hidden", !s.paused);
   pipelineFrozen = !!s.pipeline_frozen;
   encodingJobId = s.current_job_id || null;
+  parkedSlotsFull = !!s.parked_slots_full;
+  parkedCount = (s.parked_job_ids || []).length;
   canPickRunFirst = pipelineFrozen && !encodingJobId;
-  $("frozenBanner").classList.toggle("hidden", !canPickRunFirst);
+  $("frozenBanner").classList.toggle(
+    "hidden",
+    !(canPickRunFirst && !parkedSlotsFull)
+  );
+  $("frozenSlotsBanner").classList.toggle(
+    "hidden",
+    !(canPickRunFirst && parkedSlotsFull)
+  );
   $("frozenBusyBanner").classList.toggle(
     "hidden",
     !(pipelineFrozen && encodingJobId)
@@ -97,8 +108,14 @@ function renderJobItem(job) {
   if (job.status === "ready") {
     actions += `<a class="btn primary" href="/api/jobs/${job.id}/download">Download</a>`;
   }
-  if (canPickRunFirst && ["queued", "paused"].includes(job.status)) {
+  if (job.can_resume) {
+    actions += `<button type="button" class="btn primary" data-resume="${job.id}">Resume</button>`;
+  } else if (job.can_run_first) {
     actions += `<button type="button" class="btn primary" data-run-first="${job.id}">Run this one first</button>`;
+  } else if (canPickRunFirst && job.status === "queued" && parkedSlotsFull) {
+    actions += `<button type="button" class="btn primary disabled" disabled title="Two files already paused — resume or cancel one first">Run this one first</button>`;
+  } else if (canPickRunFirst && job.pause_slot_lost) {
+    actions += `<span class="meta slot-lost">Pause lost — cancel to continue</span>`;
   }
   if (["uploading", "queued", "waiting_external_ffmpeg", "encoding", "paused"].includes(job.status)) {
     actions += `<button type="button" class="btn danger" data-cancel="${job.id}">Cancel</button>`;
@@ -140,6 +157,7 @@ function renderJobItem(job) {
   div.querySelector("[data-delete]")?.addEventListener("click", () => deleteJob(job.id));
   div.querySelector("[data-cancel]")?.addEventListener("click", () => cancelJob(job.id));
   div.querySelector("[data-run-first]")?.addEventListener("click", () => runFirstJob(job.id));
+  div.querySelector("[data-resume]")?.addEventListener("click", () => runFirstJob(job.id));
 
   return div;
 }
