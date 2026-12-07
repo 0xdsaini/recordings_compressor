@@ -181,6 +181,9 @@ class CompressorApp(App[None]):
             if m.error:
                 lines.append(f"    [red]{m.error[:120]}[/]")
         lines.append("")
+        from compressor.diagnostics import ERRORS_LOG, LAST_CRASH
+
+        lines.append(f"[dim]Errors: {ERRORS_LOG} | Last crash: {LAST_CRASH}[/]")
         lines.append("[dim]q=quit+wipe jobs | Q=nuclear+logs | s=settings | c=cleanup now[/]")
         self.query_one("#status", Static).update("\n".join(lines))
 

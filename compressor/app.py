@@ -2,23 +2,38 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Request
+from starlette.requests import Request as StarletteRequest
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from compressor.diagnostics import log_paths
 from compressor.paths import static_dir
 
 if TYPE_CHECKING:
     from compressor.job_manager import JobManager
+
+_api_log = logging.getLogger("compressor.api")
 
 
 def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
     app = FastAPI(title="Recordings Compressor")
     app.state.job_manager = job_manager
     app.state.local_url = local_url
+
+    @app.middleware("http")
+    async def log_unhandled_errors(request: StarletteRequest, call_next):
+        try:
+            return await call_next(request)
+        except HTTPException:
+            raise
+        except Exception:
+            _api_log.exception("Unhandled error on %s %s", request.method, request.url.path)
+            raise
 
     @app.get("/api/health")
     def health() -> dict:
@@ -41,6 +56,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             "queue_ids": stats["queue"],
             "pipeline_frozen": stats["pipeline_frozen"],
             "parked_job_id": stats["parked_job_id"],
+            "logs": log_paths(),
         }
 
     @app.post("/api/pipeline/pause")

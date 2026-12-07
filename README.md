@@ -30,6 +30,25 @@ python -m compressor
 
 Data lives in `./data/` (config, jobs, logs).
 
+## If something goes wrong (server logs)
+
+All paths are under `data/logs/`:
+
+| File | Contents |
+|------|-----------|
+| `supervisor.log` | Normal run log (startup, web URL, encode worker messages) |
+| `errors.log` | **ERROR** and above with **full tracebacks** (API, worker, crashes) |
+| `last_crash.txt` | **Most recent** fatal/thread crash (quick read) |
+
+Uncaught exceptions in the main app, **encode worker thread**, **uvicorn thread**, and unhandled API errors are written there automatically.
+
+On startup the TUI also prints the error log paths. `GET /api/system` includes a `logs` object with the same paths.
+
+```bash
+tail -f data/logs/errors.log
+cat data/logs/last_crash.txt
+```
+
 ## Defaults
 
 - Port **8080**, bind `0.0.0.0`

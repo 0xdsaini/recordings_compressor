@@ -7,14 +7,14 @@ import logging
 import os
 import sys
 import threading
-from logging.handlers import RotatingFileHandler
 
 import uvicorn
 
 from compressor.app import create_app
 from compressor.config import AppConfig, load_config
+from compressor.diagnostics import LAST_CRASH, log_paths, run_uvicorn, setup_logging, write_crash_report
 from compressor.job_manager import JobManager
-from compressor.paths import LOCK_PATH, LOGS_DIR, ensure_data_dirs
+from compressor.paths import LOCK_PATH, ensure_data_dirs
 from compressor.tui import local_url, run_tui
 
 
@@ -35,20 +35,6 @@ def acquire_lock() -> bool:
 
     atexit.register(release)
     return True
-
-
-def setup_logging() -> None:
-    ensure_data_dirs()
-    log_file = LOGS_DIR / "supervisor.log"
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    if not root.handlers:
-        fh = RotatingFileHandler(log_file, maxBytes=5_000_000, backupCount=3)
-        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-        root.addHandler(fh)
-        sh = logging.StreamHandler(sys.stderr)
-        sh.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-        root.addHandler(sh)
 
 
 def main() -> None:
@@ -75,18 +61,25 @@ def main() -> None:
     )
     server = uvicorn.Server(config)
     server_thread = threading.Thread(
-        target=server.run,
+        target=run_uvicorn,
+        args=(server,),
         name="uvicorn",
         daemon=True,
     )
     server_thread.start()
+    paths = log_paths()
     logging.info("Web UI at %s", url)
+    logging.info("Error logs: %s (latest crash: %s)", paths["errors_log"], paths["last_crash"])
 
     def stop_server() -> None:
         server.should_exit = True
 
     try:
         run_tui(jm, get_config, stop_server)
+    except Exception:
+        logging.exception("Supervisor (TUI) exited with an error")
+        write_crash_report("textual supervisor")
+        raise
     finally:
         jm.stop_worker()
         stop_server()
@@ -94,4 +87,14 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        write_crash_report("main()", exc=exc)
+        logging.getLogger("compressor.crash").critical(
+            "Fatal — details in %s", LAST_CRASH, exc_info=exc
+        )
+        print(f"Fatal error (see {LAST_CRASH}): {exc}", file=sys.stderr)
+        sys.exit(1)
