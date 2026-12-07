@@ -36,6 +36,12 @@
   </section>
 
   <section>
+    <div class="pipeline-bar">
+      <button type="button" id="pauseAllBtn" class="btn ghost hidden">Pause all encoding</button>
+      <p id="frozenBanner" class="frozen-banner hidden">
+        Encoding paused. Pick a file below and tap <strong>Run this one first</strong> (including newly uploaded files once upload finishes).
+      </p>
+    </div>
     <h2>Files on server</h2>
     <p class="hint">Only what exists on disk · auto-removed after 7 days</p>
     <div id="jobList" class="job-list"></div>

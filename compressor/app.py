@@ -39,7 +39,30 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             "current_job_id": stats["current_job_id"],
             "queue_length": len(stats["queue"]),
             "queue_ids": stats["queue"],
+            "pipeline_frozen": stats["pipeline_frozen"],
+            "parked_job_id": stats["parked_job_id"],
         }
+
+    @app.post("/api/pipeline/pause")
+    def pipeline_pause() -> JSONResponse:
+        jm: JobManager = app.state.job_manager
+        try:
+            jm.pause_pipeline()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return JSONResponse({"ok": True, **jm.pipeline_state()})
+
+    @app.post("/api/jobs/{job_id}/run-first")
+    def run_first(job_id: str) -> JSONResponse:
+        jm: JobManager = app.state.job_manager
+        try:
+            jm.run_job_first(job_id)
+        except KeyError:
+            raise HTTPException(404, "Job not found") from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        job = jm.get_job_dict(job_id)
+        return JSONResponse({"ok": True, "job": job})
 
     @app.get("/api/files")
     def list_files() -> dict:

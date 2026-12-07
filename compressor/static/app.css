@@ -175,6 +175,20 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
 .badge.queued { background: #2a3038; color: var(--muted); }
 .badge.waiting_external_ffmpeg { background: #4a4028; color: var(--warn); }
 .badge.uploading { background: #1f4a44; color: var(--accent); }
+.badge.paused { background: #4a4528; color: var(--warn); }
+
+.job-item.state-paused {
+  border-color: var(--warn);
+  border-style: dashed;
+}
+
+.pipeline-bar { margin-bottom: 0.75rem; }
+.frozen-banner {
+  color: var(--warn);
+  font-size: 0.875rem;
+  margin: 0.5rem 0 0;
+  line-height: 1.4;
+}
 
 .err { color: var(--danger); font-size: 0.8rem; margin-top: 0.35rem; }
 

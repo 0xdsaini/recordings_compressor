@@ -5,6 +5,7 @@ const clientUploadQueue = [];
 let uploadWorkerRunning = false;
 let refreshTimer = null;
 let encodePollTimer = null;
+let pipelineFrozen = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,6 +48,12 @@ async function refreshSystem() {
   $("maxGb").textContent = s.max_file_gb;
   $("maxGbIntro").textContent = s.max_file_gb;
   $("pausedBanner").classList.toggle("hidden", !s.paused);
+  pipelineFrozen = !!s.pipeline_frozen;
+  $("frozenBanner").classList.toggle("hidden", !pipelineFrozen);
+  const showPause =
+    !pipelineFrozen &&
+    (s.current_job_id || s.queue_length > 0);
+  $("pauseAllBtn").classList.toggle("hidden", !showPause);
   return s;
 }
 
@@ -57,6 +64,7 @@ function statusLabel(job) {
     return `In queue (#${job.queue_position})`;
   }
   if (st === "encoding") return "Encoding now";
+  if (st === "paused") return `Paused at ${fmtPct(job.encode_percent)}`;
   if (st === "uploading") return "Uploading";
   return st.replace(/_/g, " ");
 }
@@ -68,6 +76,7 @@ function jobRowClass(job) {
   if (st === "waiting_external_ffmpeg") return "state-waiting";
   if (st === "queued") return "state-queued";
   if (st === "uploading") return "state-uploading";
+  if (st === "paused") return "state-paused";
   if (st === "failed") return "state-failed";
   if (st === "cancelled") return "state-cancelled";
   return "";
@@ -82,7 +91,10 @@ function renderJobItem(job) {
   if (job.status === "ready") {
     actions += `<a class="btn primary" href="/api/jobs/${job.id}/download">Download</a>`;
   }
-  if (["uploading", "queued", "waiting_external_ffmpeg", "encoding"].includes(job.status)) {
+  if (pipelineFrozen && ["queued", "paused"].includes(job.status)) {
+    actions += `<button type="button" class="btn primary" data-run-first="${job.id}">Run this one first</button>`;
+  }
+  if (["uploading", "queued", "waiting_external_ffmpeg", "encoding", "paused"].includes(job.status)) {
     actions += `<button type="button" class="btn danger" data-cancel="${job.id}">Cancel</button>`;
   }
   actions += `<button type="button" class="btn ghost" data-delete="${job.id}">Delete</button>`;
@@ -94,8 +106,8 @@ function renderJobItem(job) {
   }
 
   let barHtml = "";
-  if (job.status === "encoding" || job.status === "waiting_external_ffmpeg") {
-    const w = job.status === "encoding" ? job.encode_percent : 0;
+  if (job.status === "encoding" || job.status === "waiting_external_ffmpeg" || job.status === "paused") {
+    const w = job.status === "waiting_external_ffmpeg" ? 0 : job.encode_percent;
     barHtml = `<div class="bar thin"><div class="fill encode" style="width:${Math.min(100, w)}%"></div></div>`;
   }
 
@@ -121,6 +133,7 @@ function renderJobItem(job) {
 
   div.querySelector("[data-delete]")?.addEventListener("click", () => deleteJob(job.id));
   div.querySelector("[data-cancel]")?.addEventListener("click", () => cancelJob(job.id));
+  div.querySelector("[data-run-first]")?.addEventListener("click", () => runFirstJob(job.id));
 
   return div;
 }
@@ -135,8 +148,8 @@ function scheduleRefresh() {
 
 function updateEncodePoll(jobs) {
   const active = jobs.some((j) =>
-    ["encoding", "waiting_external_ffmpeg", "queued", "uploading"].includes(j.status)
-  );
+    ["encoding", "waiting_external_ffmpeg", "queued", "uploading", "paused"].includes(j.status)
+  ) || pipelineFrozen;
   if (active && !encodePollTimer) {
     encodePollTimer = setInterval(() => refreshList().catch(() => {}), 2000);
   } else if (!active && encodePollTimer) {
@@ -152,6 +165,7 @@ function escapeHtml(s) {
 }
 
 async function refreshList() {
+  await refreshSystem().catch(() => {});
   const { jobs } = await api("/api/files");
   const list = $("jobList");
   list.innerHTML = "";
@@ -165,6 +179,18 @@ async function refreshList() {
 async function cancelJob(id) {
   if (!confirm("Cancel this job?")) return;
   await api(`/api/jobs/${id}/cancel`, { method: "POST" });
+  refreshList();
+}
+
+async function pauseAllEncoding() {
+  await api("/api/pipeline/pause", { method: "POST" });
+  await refreshSystem();
+  refreshList();
+}
+
+async function runFirstJob(id) {
+  await api(`/api/jobs/${id}/run-first`, { method: "POST" });
+  await refreshSystem();
   refreshList();
 }
 
@@ -277,6 +303,10 @@ drop.addEventListener("drop", (e) => {
 input.addEventListener("change", () => {
   enqueueFiles(input.files);
   input.value = "";
+});
+
+$("pauseAllBtn").addEventListener("click", () => {
+  pauseAllEncoding().catch((err) => alert(err.message));
 });
 
 setInterval(() => {

@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import enum
 import os
 import re
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 TIME_RE = re.compile(r"time=(\d{2}):(\d{2}):(\d{2})\.(\d{2})")
+
+
+class EncodeOutcome(enum.Enum):
+    SUCCESS = "success"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PARKED = "parked"
 
 
 def probe_duration(path: Path) -> float | None:
@@ -131,26 +140,103 @@ def clean_stderr(raw: str) -> str:
     return "\n".join(lines)
 
 
+def build_ffmpeg_cmd(input_path: Path, output_path: Path) -> list[str]:
+    return [
+        "ffmpeg",
+        "-n",
+        "-loglevel",
+        "info",
+        "-i",
+        str(input_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c:v",
+        "libx265",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "22",
+        "-pix_fmt",
+        "yuv420p",
+        "-tag:v",
+        "hvc1",
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
 class FfmpegProcess:
     def __init__(self) -> None:
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self.pid: int | None = None
+        self._raw_err: list[str] = []
+        self._stderr_thread: threading.Thread | None = None
 
     def kill(self) -> None:
         with self._lock:
-            if self._proc and self._proc.poll() is None:
+            proc = self._proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except (ProcessLookupError, OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 except (ProcessLookupError, OSError):
-                    self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
-                    except (ProcessLookupError, OSError):
-                        self._proc.kill()
+                    proc.kill()
+        with self._lock:
+            self._proc = None
+            self.pid = None
+
+    def pause(self) -> None:
+        with self._lock:
+            proc = self._proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGSTOP)
+            except (ProcessLookupError, OSError):
+                pass
+
+    def resume(self) -> None:
+        with self._lock:
+            proc = self._proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGCONT)
+            except (ProcessLookupError, OSError):
+                pass
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            proc = self._proc
+        return proc is not None and proc.poll() is None
+
+    def _read_stderr(self, proc: subprocess.Popen[str]) -> None:
+        assert proc.stderr is not None
+        try:
+            for line in proc.stderr:
+                self._raw_err.append(line)
+        except (ValueError, OSError):
+            pass
+
+    def _start_stderr_thread(self, proc: subprocess.Popen[str]) -> None:
+        self._raw_err = []
+        self._stderr_thread = threading.Thread(
+            target=self._read_stderr,
+            args=(proc,),
+            daemon=True,
+            name="ffmpeg-stderr",
+        )
+        self._stderr_thread.start()
 
     def run_encode(
         self,
@@ -160,41 +246,17 @@ class FfmpegProcess:
         on_progress: Callable[[float, str], None] | None,
         duration: float | None,
         should_abort: Callable[[], bool],
-    ) -> tuple[bool, str, float]:
-        """Returns success, failure_reason or '', last_percent."""
-        output_path.unlink(missing_ok=True)
-        cmd = [
-            "ffmpeg",
-            "-n",
-            "-loglevel",
-            "info",
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "libx265",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-tag:v",
-            "hvc1",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            str(output_path),
-        ]
+        should_park: Callable[[], bool] | None = None,
+        *,
+        fresh_output: bool = True,
+    ) -> tuple[EncodeOutcome, str, float]:
+        if fresh_output:
+            output_path.unlink(missing_ok=True)
         last_percent = 0.0
-        raw_err: list[str] = []
+        last_progress_save = 0.0
 
         self._proc = subprocess.Popen(
-            cmd,
+            build_ffmpeg_cmd(input_path, output_path),
             stderr=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             text=True,
@@ -203,39 +265,123 @@ class FfmpegProcess:
         )
         with self._lock:
             self.pid = self._proc.pid
+        self._start_stderr_thread(self._proc)
 
-        assert self._proc.stderr is not None
-        try:
-            for line in self._proc.stderr:
-                if should_abort():
-                    self.kill()
-                    break
-                raw_err.append(line)
-                if on_progress and duration and duration > 0:
+        while True:
+            if should_abort():
+                self.kill()
+                self._join_stderr()
+                self._write_log(log_path)
+                output_path.unlink(missing_ok=True)
+                return EncodeOutcome.CANCELLED, "Cancelled", last_percent
+
+            if should_park and should_park():
+                self.pause()
+                self._join_stderr()
+                self._write_log(log_path)
+                return EncodeOutcome.PARKED, "", last_percent
+
+            if duration and duration > 0 and on_progress:
+                raw_text = "".join(self._raw_err)
+                for line in raw_text.splitlines()[-5:]:
                     t = parse_time_seconds(line)
                     if t is not None:
                         last_percent = min(99.9, (t / duration) * 100.0)
-                        on_progress(last_percent, line.strip())
-            rc = self._proc.wait()
-        finally:
-            with self._lock:
-                self.pid = None
+                        now = time.monotonic()
+                        if now - last_progress_save >= 0.75 or last_percent >= 99:
+                            last_progress_save = now
+                            sm = re.search(r"speed=\s*([\d.]+)x", line)
+                            on_progress(last_percent, line.strip())
+
+            assert self._proc is not None
+            rc = self._proc.poll()
+            if rc is not None:
+                break
+            time.sleep(0.25)
+
+        self._join_stderr()
+        rc = self._proc.wait() if self._proc.poll() is None else self._proc.returncode
+        self._write_log(log_path)
+        with self._lock:
+            self.pid = None
             self._proc = None
 
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        raw_text = "".join(raw_err)
-        log_path.write_text(raw_text, encoding="utf-8", errors="replace")
-
-        if should_abort():
-            output_path.unlink(missing_ok=True)
-            return False, "Cancelled", last_percent
-
+        raw_text = "".join(self._raw_err)
         if rc == 0 and output_path.is_file() and output_path.stat().st_size > 0:
             if on_progress:
                 on_progress(100.0, "done")
-            return True, "", last_percent
+            return EncodeOutcome.SUCCESS, "", last_percent
 
         output_path.unlink(missing_ok=True)
         clean = clean_stderr(raw_text)
-        reason = get_failure_reason(input_path, clean, rc)
-        return False, reason, last_percent
+        reason = get_failure_reason(input_path, clean, rc or 1)
+        return EncodeOutcome.FAILED, reason, last_percent
+
+    def wait_parked(
+        self,
+        input_path: Path,
+        output_path: Path,
+        log_path: Path,
+        on_progress: Callable[[float, str], None] | None,
+        duration: float | None,
+        should_abort: Callable[[], bool],
+    ) -> tuple[EncodeOutcome, str, float]:
+        """Wait for an already-running (resumed) ffmpeg to finish."""
+        last_percent = 0.0
+        last_progress_save = 0.0
+        if not self.is_alive():
+            return EncodeOutcome.FAILED, "Paused encode process is no longer running", last_percent
+
+        while True:
+            if should_abort():
+                self.kill()
+                self._join_stderr()
+                output_path.unlink(missing_ok=True)
+                return EncodeOutcome.CANCELLED, "Cancelled", last_percent
+
+            if duration and duration > 0 and on_progress:
+                raw_text = "".join(self._raw_err)
+                for line in raw_text.splitlines()[-5:]:
+                    t = parse_time_seconds(line)
+                    if t is not None:
+                        last_percent = min(99.9, (t / duration) * 100.0)
+                        now = time.monotonic()
+                        if now - last_progress_save >= 0.75:
+                            last_progress_save = now
+                            on_progress(last_percent, line.strip())
+
+            assert self._proc is not None
+            if self._proc.poll() is not None:
+                break
+            time.sleep(0.25)
+
+        self._join_stderr()
+        rc = self._proc.wait() if self._proc.poll() is None else self._proc.returncode
+        self._append_log(log_path)
+        with self._lock:
+            self.pid = None
+            self._proc = None
+
+        raw_text = "".join(self._raw_err)
+        if rc == 0 and output_path.is_file() and output_path.stat().st_size > 0:
+            if on_progress:
+                on_progress(100.0, "done")
+            return EncodeOutcome.SUCCESS, "", last_percent
+
+        output_path.unlink(missing_ok=True)
+        clean = clean_stderr(raw_text)
+        reason = get_failure_reason(input_path, clean, rc or 1)
+        return EncodeOutcome.FAILED, reason, last_percent
+
+    def _join_stderr(self) -> None:
+        if self._stderr_thread and self._stderr_thread.is_alive():
+            self._stderr_thread.join(timeout=2)
+
+    def _write_log(self, log_path: Path) -> None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("".join(self._raw_err), encoding="utf-8", errors="replace")
+
+    def _append_log(self, log_path: Path) -> None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+        log_path.write_text(existing + "".join(self._raw_err), encoding="utf-8", errors="replace")
