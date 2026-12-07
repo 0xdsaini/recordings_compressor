@@ -13,6 +13,17 @@ let parkedCount = 0;
 
 const $ = (id) => document.getElementById(id);
 
+function localJobId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 function selectedEncoder() {
   const el = document.querySelector('input[name="encoder"]:checked');
   return el?.value === "x264" ? "x264" : "x265";
@@ -336,7 +347,7 @@ function enqueueFiles(fileList) {
   const files = Array.from(fileList).filter((f) => f.size > 0);
   if (!files.length) return;
   for (const file of files) {
-    const localId = crypto.randomUUID();
+    const localId = localJobId();
     const row = ensureUploadRow(localId, file.name);
     clientUploadQueue.push({ file, id: localId, row });
   }
