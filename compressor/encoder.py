@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from compressor.ffmpeg_registry import register_pid, reap_pid, set_parked, unregister_pid
+
 TIME_RE = re.compile(r"time=(\d{2}):(\d{2}):(\d{2})\.(\d{2})")
 
 
@@ -175,12 +177,15 @@ class FfmpegProcess:
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self.pid: int | None = None
+        self._job_id: str | None = None
         self._raw_err: list[str] = []
         self._stderr_thread: threading.Thread | None = None
 
     def kill(self) -> None:
         with self._lock:
             proc = self._proc
+            pid = self.pid
+            job_id = self._job_id
         if proc and proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -196,6 +201,15 @@ class FfmpegProcess:
         with self._lock:
             self._proc = None
             self.pid = None
+            self._job_id = None
+        if pid:
+            reap_pid(pid, job_id)
+
+    def mark_parked(self) -> None:
+        with self._lock:
+            pid = self.pid
+        if pid:
+            set_parked(pid, True)
 
     def pause(self) -> None:
         with self._lock:
@@ -205,15 +219,19 @@ class FfmpegProcess:
                 os.killpg(os.getpgid(proc.pid), signal.SIGSTOP)
             except (ProcessLookupError, OSError):
                 pass
+            self.mark_parked()
 
     def resume(self) -> None:
         with self._lock:
             proc = self._proc
+            pid = self.pid
         if proc and proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGCONT)
             except (ProcessLookupError, OSError):
                 pass
+            if pid:
+                set_parked(pid, False)
 
     def is_alive(self) -> bool:
         with self._lock:
@@ -240,6 +258,7 @@ class FfmpegProcess:
 
     def run_encode(
         self,
+        job_id: str,
         input_path: Path,
         output_path: Path,
         log_path: Path,
@@ -265,6 +284,8 @@ class FfmpegProcess:
         )
         with self._lock:
             self.pid = self._proc.pid
+            self._job_id = job_id
+        register_pid(self._proc.pid, job_id, parked=False)
         self._start_stderr_thread(self._proc)
 
         while True:
@@ -303,8 +324,15 @@ class FfmpegProcess:
         rc = self._proc.wait() if self._proc.poll() is None else self._proc.returncode
         self._write_log(log_path)
         with self._lock:
+            finished_pid = self.pid
+            finished_job = self._job_id
             self.pid = None
+            self._job_id = None
             self._proc = None
+        if finished_pid:
+            unregister_pid(finished_pid)
+            if finished_job and _pid_still_running(finished_pid):
+                reap_pid(finished_pid, finished_job)
 
         raw_text = "".join(self._raw_err)
         if rc == 0 and output_path.is_file() and output_path.stat().st_size > 0:
@@ -366,8 +394,15 @@ class FfmpegProcess:
         rc = self._proc.wait() if self._proc.poll() is None else self._proc.returncode
         self._append_log(log_path)
         with self._lock:
+            finished_pid = self.pid
+            finished_job = self._job_id
             self.pid = None
+            self._job_id = None
             self._proc = None
+        if finished_pid:
+            unregister_pid(finished_pid)
+            if finished_job and _pid_still_running(finished_pid):
+                reap_pid(finished_pid, finished_job)
 
         raw_text = "".join(self._raw_err)
         if rc == 0 and output_path.is_file() and output_path.stat().st_size > 0:
@@ -392,3 +427,11 @@ class FfmpegProcess:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         existing = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
         log_path.write_text(existing + "".join(self._raw_err), encoding="utf-8", errors="replace")
+
+
+def _pid_still_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, OSError):
+        return False

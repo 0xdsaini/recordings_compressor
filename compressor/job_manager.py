@@ -13,6 +13,11 @@ from compressor.cleanup import expire_global_logs, expire_jobs, remove_job_folde
 from compressor.config import AppConfig
 from compressor.encoder import EncodeOutcome, FfmpegProcess, probe_duration
 from compressor.external_ffmpeg import wait_for_no_external_ffmpeg
+from compressor.ffmpeg_registry import (
+    registered_pids,
+    startup_reap_and_reconcile,
+    reap_all_registered,
+)
 from compressor.job_meta import JobMeta, job_to_api_dict, list_jobs_on_disk
 from compressor.paths import JOBS_DIR, LOGS_DIR, ensure_data_dirs
 
@@ -42,6 +47,7 @@ class JobManager:
         self._stats_processed = 0
         self._stats_failed = 0
         self._last_startup_cleanup = ""
+        self._last_ffmpeg_reap = ""
         self._pipeline_frozen = False
         self._park_requested = False
         self._parked: ParkedEncode | None = None
@@ -77,6 +83,8 @@ class JobManager:
         cfg = self._get_config()
         removed = expire_jobs(cfg.job_retention_days)
         log_removed = expire_global_logs(cfg.log_retention_days)
+        self._last_ffmpeg_reap = startup_reap_and_reconcile()
+        log.info(self._last_ffmpeg_reap)
         self._last_startup_cleanup = (
             f"Startup cleanup: {len(removed)} job(s), {log_removed} global log file(s)"
         )
@@ -91,13 +99,15 @@ class JobManager:
         self._ffmpeg.kill()
         if self._parked:
             self._parked.ffmpeg.kill()
+        reap_all_registered()
         self._worker_wake.set()
         with self._lock:
             for ev in self._cancel_flags.values():
                 ev.set()
 
     def startup_message(self) -> str:
-        return self._last_startup_cleanup
+        parts = [self._last_ffmpeg_reap, self._last_startup_cleanup]
+        return " | ".join(p for p in parts if p)
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock:
@@ -120,7 +130,7 @@ class JobManager:
         self._worker_wake.set()
 
     def _ignore_ffmpeg_pids(self) -> set[int]:
-        pids: set[int] = set()
+        pids: set[int] = set(registered_pids())
         if self._parked and self._parked.ffmpeg.pid:
             pids.add(self._parked.ffmpeg.pid)
         if self._ffmpeg.pid:
@@ -290,6 +300,7 @@ class JobManager:
         self._ffmpeg.kill()
         if self._parked:
             self._parked.ffmpeg.kill()
+        reap_all_registered()
         with self._lock:
             self._queue.clear()
             self._pipeline_frozen = False
@@ -582,6 +593,7 @@ class JobManager:
                 self._notify_job(job_id)
 
             outcome, reason, pct = self._ffmpeg.run_encode(
+                job_id,
                 meta.input_path(),
                 meta.output_path(),
                 log_path,

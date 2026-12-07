@@ -9,6 +9,7 @@ JOBS_DIR = DATA_ROOT / "jobs"
 LOGS_DIR = DATA_ROOT / "logs"
 CONFIG_PATH = DATA_ROOT / "config.toml"
 LOCK_PATH = DATA_ROOT / "run.lock"
+FFMPEG_REGISTRY_PATH = DATA_ROOT / "ffmpeg_registry.json"
 
 ALLOWED_EXTENSIONS = {".mov", ".mp4", ".mkv", ".avi", ".m4v", ".webm"}
 
