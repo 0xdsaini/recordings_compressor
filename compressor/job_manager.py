@@ -280,11 +280,13 @@ class JobManager:
         max_b = int(cfg.max_file_gb * (1024**3))
         if total_bytes > max_b:
             raise ValueError(f"File exceeds {cfg.max_file_gb} GB limit")
-        free_gb, _ = self.disk_usage()
-        if free_gb < cfg.min_free_disk_gb:
+        du = shutil.disk_usage(JOBS_DIR.parent)
+        min_free_bytes = int(cfg.min_free_disk_gb * (1024**3))
+        if du.free < min_free_bytes:
+            free_gb = du.free / (1024**3)
             raise ValueError(
-                f"Insufficient disk space: {free_gb:.1f} GB free "
-                f"(need {cfg.min_free_disk_gb} GB)"
+                f"Insufficient disk space: {free_gb:.2f} GB free "
+                f"(need at least {cfg.min_free_disk_gb:g} GB to upload)"
             )
         if cfg.paused:
             raise ValueError("Server is paused — new uploads disabled")

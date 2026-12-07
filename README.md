@@ -50,6 +50,6 @@ cat data/logs/last_crash.txt
 ## Defaults
 
 - Port **8080**, bind `0.0.0.0`
-- Max file **25 GB**, min **35 GB** free disk for new uploads
+- Max file **25 GB**, min **1 GB** free disk for new uploads
 - Jobs deleted after **7 days**; global logs after **90 days**
 - H.265 ultrafast CRF 22, **audio copy only**, up to **3** identical attempts

@@ -16,7 +16,7 @@ class AppConfig:
     host: str = "0.0.0.0"
     port: int = 8080
     max_file_gb: float = 25.0
-    min_free_disk_gb: float = 35.0
+    min_free_disk_gb: float = 1.0
     job_retention_days: int = 7
     log_retention_days: int = 90
     external_ffmpeg_poll_seconds: int = 60
