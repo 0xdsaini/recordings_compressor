@@ -142,8 +142,8 @@ def clean_stderr(raw: str) -> str:
     return "\n".join(lines)
 
 
-def build_ffmpeg_cmd(input_path: Path, output_path: Path) -> list[str]:
-    return [
+def build_ffmpeg_cmd(input_path: Path, output_path: Path, *, encoder: str = "x265") -> list[str]:
+    base = [
         "ffmpeg",
         "-n",
         "-loglevel",
@@ -154,22 +154,30 @@ def build_ffmpeg_cmd(input_path: Path, output_path: Path) -> list[str]:
         "0:v:0",
         "-map",
         "0:a:0?",
-        "-c:v",
-        "libx265",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "22",
-        "-pix_fmt",
-        "yuv420p",
-        "-tag:v",
-        "hvc1",
         "-c:a",
         "copy",
         "-movflags",
         "+faststart",
-        str(output_path),
+        "-pix_fmt",
+        "yuv420p",
     ]
+    if encoder == "x264":
+        base.extend(["-c:v", "libx264"])
+    else:
+        base.extend(
+            [
+                "-c:v",
+                "libx265",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "22",
+                "-tag:v",
+                "hvc1",
+            ]
+        )
+    base.append(str(output_path))
+    return base
 
 
 class FfmpegProcess:
@@ -268,6 +276,7 @@ class FfmpegProcess:
         should_park: Callable[[], bool] | None = None,
         *,
         fresh_output: bool = True,
+        encoder: str = "x265",
     ) -> tuple[EncodeOutcome, str, float]:
         if fresh_output:
             output_path.unlink(missing_ok=True)
@@ -275,7 +284,7 @@ class FfmpegProcess:
         last_progress_save = 0.0
 
         self._proc = subprocess.Popen(
-            build_ffmpeg_cmd(input_path, output_path),
+            build_ffmpeg_cmd(input_path, output_path, encoder=encoder),
             stderr=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             text=True,

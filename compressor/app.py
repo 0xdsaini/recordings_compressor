@@ -11,6 +11,7 @@ from starlette.requests import Request as StarletteRequest
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from compressor.job_meta import VALID_ENCODERS
 from compressor.paths import static_dir
 
 if TYPE_CHECKING:
@@ -89,9 +90,12 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
         total = body.get("total_bytes") or body.get("size")
         if not name or total is None:
             raise HTTPException(400, "filename and total_bytes required")
+        encoder = body.get("encoder") or "x265"
+        if encoder not in VALID_ENCODERS:
+            raise HTTPException(400, "encoder must be x264 or x265")
         jm: JobManager = app.state.job_manager
         try:
-            meta = jm.create_job(str(name), int(total))
+            meta = jm.create_job(str(name), int(total), encoder=encoder)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return JSONResponse({"job": jm.get_job_dict(meta.id, meta=meta)})

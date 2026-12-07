@@ -10,6 +10,8 @@ from typing import Any
 
 from compressor.paths import ALLOWED_EXTENSIONS, job_dir
 
+VALID_ENCODERS = frozenset({"x264", "x265"})
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -32,9 +34,18 @@ class JobMeta:
     attempt: int = 0
     speed_x: float | None = None
     waiting_external_ffmpeg: bool = False
+    encoder: str = "x265"
 
     @staticmethod
-    def create(original_name: str, total_bytes: int, retention_days: int) -> JobMeta:
+    def create(
+        original_name: str,
+        total_bytes: int,
+        retention_days: int,
+        *,
+        encoder: str = "x265",
+    ) -> JobMeta:
+        if encoder not in VALID_ENCODERS:
+            raise ValueError("encoder must be x264 or x265")
         ext = Path(original_name).suffix.lower()
         if ext not in ALLOWED_EXTENSIONS:
             raise ValueError(f"Unsupported extension: {ext}")
@@ -47,6 +58,7 @@ class JobMeta:
             created_at=now.isoformat(),
             expires_at=(now + timedelta(days=retention_days)).isoformat(),
             total_bytes=total_bytes,
+            encoder=encoder,
         )
 
     def path(self) -> Path:

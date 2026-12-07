@@ -13,6 +13,16 @@ let parkedCount = 0;
 
 const $ = (id) => document.getElementById(id);
 
+function selectedEncoder() {
+  const el = document.querySelector('input[name="encoder"]:checked');
+  return el?.value === "x264" ? "x264" : "x265";
+}
+
+function encoderLabel(enc) {
+  if (enc === "x264") return "x264 · bigger, better quality";
+  return "x265 · higher compression";
+}
+
 function fmtGb(b) {
   return (b / (1024 ** 3)).toFixed(2) + " GB";
 }
@@ -150,7 +160,7 @@ function renderJobItem(job) {
       <span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>
     </div>
     ${barHtml}
-    <p class="meta">${fmtGb(inp)}${out ? " → " + fmtGb(out) : ""} · ${expiresIn(job.expires_at)}${metaExtra}</p>
+    <p class="meta">${fmtGb(inp)}${out ? " → " + fmtGb(out) : ""} · ${encoderLabel(job.encoder || "x265")} · ${expiresIn(job.expires_at)}${metaExtra}</p>
     ${err}
     <div>${actions}</div>`;
 
@@ -254,7 +264,11 @@ async function uploadFile(file, localId) {
   const { job: created } = await api("/api/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename: file.name, total_bytes: total }),
+    body: JSON.stringify({
+      filename: file.name,
+      total_bytes: total,
+      encoder: selectedEncoder(),
+    }),
   });
   const jobId = created.id;
   let offset = 0;

@@ -275,7 +275,13 @@ class JobManager:
         self._worker_wake.set()
         self._notify_job(job_id)
 
-    def create_job(self, original_name: str, total_bytes: int) -> JobMeta:
+    def create_job(
+        self,
+        original_name: str,
+        total_bytes: int,
+        *,
+        encoder: str = "x265",
+    ) -> JobMeta:
         cfg = self._get_config()
         max_b = int(cfg.max_file_gb * (1024**3))
         if total_bytes > max_b:
@@ -290,7 +296,12 @@ class JobManager:
             )
         if cfg.paused:
             raise ValueError("Server is paused — new uploads disabled")
-        meta = JobMeta.create(original_name, total_bytes, cfg.job_retention_days)
+        meta = JobMeta.create(
+            original_name,
+            total_bytes,
+            cfg.job_retention_days,
+            encoder=encoder,
+        )
         meta.save()
         self._cancel_flags[meta.id] = threading.Event()
         return meta
@@ -689,6 +700,7 @@ class JobManager:
                 m2.save()
                 self._notify_job(job_id)
 
+            enc = meta.encoder if meta.encoder in ("x264", "x265") else "x265"
             outcome, reason, pct = self._ffmpeg.run_encode(
                 job_id,
                 meta.input_path(),
@@ -698,6 +710,7 @@ class JobManager:
                 duration,
                 lambda: self._should_abort(job_id),
                 lambda: self._should_park_current(job_id),
+                encoder=enc,
             )
             last_reason = reason
             last_pct = pct

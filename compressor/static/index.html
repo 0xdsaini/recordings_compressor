@@ -19,7 +19,7 @@
     <h2>How this works</h2>
     <ol class="intro-list">
       <li><strong>Upload</strong> a video from your phone or laptop (up to <span id="maxGbIntro">25</span> GB each).</li>
-      <li><strong>The server</strong> compresses it to <strong>H.265</strong> and keeps <strong>original audio</strong> (no re-encode).</li>
+      <li><strong>Choose an encoder</strong> — <strong>x264</strong> (bigger file, sharper detail) or <strong>x265</strong> (smaller file). <strong>Audio</strong> is always copied, not re-encoded.</li>
       <li><strong>One video encodes at a time</strong>; the rest wait in the <strong>queue</strong>.</li>
       <li><strong>Download</strong> the <code>.mp4</code> when it’s ready.</li>
       <li>Files stay on <strong>the server</strong> for <strong>7 days</strong>, then are deleted automatically.</li>
@@ -27,6 +27,17 @@
   </section>
 
   <section class="upload-card">
+    <fieldset class="encoder-pick" id="encoderPick">
+      <legend>Encoder</legend>
+      <label class="encoder-opt">
+        <input type="radio" name="encoder" value="x264" />
+        <span>x264 <small>(bigger size, better quality)</small></span>
+      </label>
+      <label class="encoder-opt">
+        <input type="radio" name="encoder" value="x265" checked />
+        <span>x265 <small>(higher compression)</small></span>
+      </label>
+    </fieldset>
     <label class="drop" id="dropZone">
       <input type="file" id="fileInput" accept=".mov,.mp4,.mkv,.avi,.m4v,.webm,video/*" multiple hidden />
       <span class="drop-title">Tap or drop videos</span>
