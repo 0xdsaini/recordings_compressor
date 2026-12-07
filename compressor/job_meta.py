@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
@@ -62,17 +63,24 @@ class JobMeta:
 
     def save(self) -> None:
         self.path().mkdir(parents=True, exist_ok=True)
-        self.meta_path().write_text(
-            json.dumps(asdict(self), indent=2),
-            encoding="utf-8",
-        )
+        payload = json.dumps(asdict(self), indent=2)
+        target = self.meta_path()
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, target)
 
     @classmethod
     def load(cls, job_id: str) -> JobMeta | None:
         p = job_dir(job_id) / "meta.json"
         if not p.exists():
             return None
-        data = json.loads(p.read_text(encoding="utf-8"))
+        raw = p.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
         names = {f.name for f in fields(cls)}
         return cls(**{k: data[k] for k in names if k in data})
 

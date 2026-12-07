@@ -427,8 +427,8 @@ class JobManager:
             )
         return jobs
 
-    def get_job_dict(self, job_id: str) -> dict[str, Any] | None:
-        m = JobMeta.load(job_id)
+    def get_job_dict(self, job_id: str, *, meta: JobMeta | None = None) -> dict[str, Any] | None:
+        m = meta if meta is not None else JobMeta.load(job_id)
         if not m:
             return None
         d = job_to_api_dict(m)

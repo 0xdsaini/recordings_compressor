@@ -94,7 +94,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             meta = jm.create_job(str(name), int(total))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return JSONResponse({"job": jm.get_job_dict(meta.id)})
+        return JSONResponse({"job": jm.get_job_dict(meta.id, meta=meta)})
 
     @app.patch("/api/jobs/{job_id}/upload")
     async def upload_chunk(job_id: str, request: Request) -> JSONResponse:
@@ -109,7 +109,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             raise HTTPException(404, "Job not found") from None
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return JSONResponse({"job": jm.get_job_dict(meta.id)})
+        return JSONResponse({"job": jm.get_job_dict(meta.id, meta=meta)})
 
     @app.post("/api/jobs/{job_id}/finalize")
     def finalize(job_id: str) -> JSONResponse:
@@ -120,7 +120,7 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             raise HTTPException(404, "Job not found") from None
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return JSONResponse({"job": jm.get_job_dict(meta.id)})
+        return JSONResponse({"job": jm.get_job_dict(meta.id, meta=meta)})
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel(job_id: str) -> JSONResponse:
