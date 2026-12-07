@@ -33,6 +33,7 @@ class JobMeta:
     error: str | None = None
     attempt: int = 0
     speed_x: float | None = None
+    input_duration_sec: float | None = None
     waiting_external_ffmpeg: bool = False
     encoder: str = "x265"
 

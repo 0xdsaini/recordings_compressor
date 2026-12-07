@@ -40,10 +40,16 @@ function expiresIn(iso) {
 
 function etaEncode(job) {
   if (job.status !== "encoding" || !job.speed_x || job.encode_percent <= 0) return "";
-  const remaining_frac = (100 - job.encode_percent) / 100;
-  const m = Math.round((remaining_frac / Math.max(job.speed_x, 0.1)) * 8);
-  if (m < 1) return "ETA < 1 min";
-  return `ETA ~${m} min`;
+  const dur = job.input_duration_sec;
+  if (!dur || dur <= 0) return "";
+  const remainingSec = ((100 - job.encode_percent) / 100) * dur;
+  const etaSec = remainingSec / Math.max(job.speed_x, 0.01);
+  if (etaSec < 60) return `ETA ~${Math.max(1, Math.round(etaSec))}s`;
+  const totalMin = Math.round(etaSec / 60);
+  if (totalMin < 60) return `ETA ~${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const rm = totalMin % 60;
+  return rm ? `ETA ~${h}h ${rm}m` : `ETA ~${h}h`;
 }
 
 async function api(path, opts = {}) {

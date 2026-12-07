@@ -122,6 +122,14 @@ class JobManager:
         d["can_resume"] = can_act and jid in parked_ids
         d["can_run_first"] = can_act and d["status"] == "queued" and n_parked < MAX_PARKED_ENCODES
         d["pause_slot_lost"] = d["status"] == "paused" and jid not in parked_ids
+        if d["status"] in ("encoding", "paused") and not d.get("input_duration_sec"):
+            meta = JobMeta.load(jid)
+            if meta:
+                dur = probe_duration(meta.input_path())
+                if dur and dur > 0:
+                    meta.input_duration_sec = dur
+                    meta.save()
+                    d["input_duration_sec"] = dur
 
     def _reconcile_queued_jobs(self) -> None:
         with self._lock:
@@ -681,6 +689,8 @@ class JobManager:
             meta.status = "encoding"
             meta.attempt = attempt
             meta.error = None
+            if duration and duration > 0:
+                meta.input_duration_sec = duration
             meta.save()
             self._notify_job(job_id)
 
