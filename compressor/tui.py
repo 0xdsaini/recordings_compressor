@@ -144,7 +144,6 @@ class CompressorApp(App[None]):
         jobs = list_jobs_on_disk()
         lines = [
             f"[bold]Web[/] {local_url(cfg)}",
-            self.jm.startup_message(),
             f"[bold]Disk[/] {free:.1f} GB free / {total:.1f} GB total",
             f"Paused: {cfg.paused}  |  Processed: {stats['processed']}  Failed: {stats['failed']}",
         ]
@@ -183,7 +182,7 @@ class CompressorApp(App[None]):
                     gb = m.input_path().stat().st_size / (1024**3) if m.input_path().exists() else 0
                     lines.append(f"  · {m.original_name} ({gb:.2f} GB)")
         lines.append("")
-        lines.append("[bold]Jobs on disk[/]")
+        lines.append(f"[bold]Jobs on disk[/] ({len(jobs)})")
         for m in jobs[:20]:
             gb = 0.0
             if m.input_path().exists():

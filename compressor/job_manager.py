@@ -48,7 +48,6 @@ class JobManager:
         self._running = False
         self._stats_processed = 0
         self._stats_failed = 0
-        self._last_startup_cleanup = ""
         self._pipeline_frozen = False
         self._park_requested = False
         self._parked: dict[str, ParkedEncode] = {}
@@ -152,10 +151,8 @@ class JobManager:
             self._pending_run_first = None
             self._pending_resume_job_id = None
         self._cancel_flags.clear()
-        self._last_startup_cleanup = "Startup: cleared all jobs (fresh session)"
         log.info(
-            "%s · expired %s job(s) before wipe, %s log file(s)",
-            self._last_startup_cleanup,
+            "Startup: wiped all jobs (fresh session); expired %s before wipe, %s log file(s)",
             len(removed),
             log_removed,
         )
@@ -172,9 +169,6 @@ class JobManager:
         with self._lock:
             for ev in self._cancel_flags.values():
                 ev.set()
-
-    def startup_message(self) -> str:
-        return self._last_startup_cleanup
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock:
