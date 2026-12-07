@@ -47,7 +47,6 @@ class JobManager:
         self._stats_processed = 0
         self._stats_failed = 0
         self._last_startup_cleanup = ""
-        self._last_ffmpeg_reap = ""
         self._pipeline_frozen = False
         self._park_requested = False
         self._parked: ParkedEncode | None = None
@@ -83,8 +82,7 @@ class JobManager:
         cfg = self._get_config()
         removed = expire_jobs(cfg.job_retention_days)
         log_removed = expire_global_logs(cfg.log_retention_days)
-        self._last_ffmpeg_reap = startup_reap_and_reconcile()
-        log.info(self._last_ffmpeg_reap)
+        log.debug(startup_reap_and_reconcile())
         self._last_startup_cleanup = (
             f"Startup cleanup: {len(removed)} job(s), {log_removed} global log file(s)"
         )
@@ -106,8 +104,7 @@ class JobManager:
                 ev.set()
 
     def startup_message(self) -> str:
-        parts = [self._last_ffmpeg_reap, self._last_startup_cleanup]
-        return " | ".join(p for p in parts if p)
+        return self._last_startup_cleanup
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock:

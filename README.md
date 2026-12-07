@@ -42,8 +42,6 @@ All paths are under `data/logs/`:
 
 Uncaught exceptions in the main app, **encode worker thread**, **uvicorn thread**, and unhandled API errors are written there automatically.
 
-On startup the TUI also prints the error log paths. `GET /api/system` includes a `logs` object with the same paths.
-
 ```bash
 tail -f data/logs/errors.log
 cat data/logs/last_crash.txt

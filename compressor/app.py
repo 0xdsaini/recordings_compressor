@@ -11,7 +11,6 @@ from starlette.requests import Request as StarletteRequest
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from compressor.diagnostics import log_paths
 from compressor.paths import static_dir
 
 if TYPE_CHECKING:
@@ -56,7 +55,6 @@ def create_app(job_manager: JobManager, local_url: str) -> FastAPI:
             "queue_ids": stats["queue"],
             "pipeline_frozen": stats["pipeline_frozen"],
             "parked_job_id": stats["parked_job_id"],
-            "logs": log_paths(),
         }
 
     @app.post("/api/pipeline/pause")

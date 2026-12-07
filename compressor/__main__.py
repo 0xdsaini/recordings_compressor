@@ -12,7 +12,7 @@ import uvicorn
 
 from compressor.app import create_app
 from compressor.config import AppConfig, load_config
-from compressor.diagnostics import LAST_CRASH, log_paths, run_uvicorn, setup_logging, write_crash_report
+from compressor.diagnostics import LAST_CRASH, run_uvicorn, setup_logging, write_crash_report
 from compressor.job_manager import JobManager
 from compressor.paths import LOCK_PATH, ensure_data_dirs
 from compressor.tui import local_url, run_tui
@@ -67,9 +67,7 @@ def main() -> None:
         daemon=True,
     )
     server_thread.start()
-    paths = log_paths()
     logging.info("Web UI at %s", url)
-    logging.info("Error logs: %s (latest crash: %s)", paths["errors_log"], paths["last_crash"])
 
     def stop_server() -> None:
         server.should_exit = True

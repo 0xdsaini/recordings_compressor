@@ -150,6 +150,12 @@ class CompressorApp(App[None]):
             f"[bold]Disk[/] {free:.1f} GB free / {total:.1f} GB total",
             f"Paused: {cfg.paused}  |  Processed: {stats['processed']}  Failed: {stats['failed']}",
         ]
+        parked_id = stats.get("parked_job_id")
+        if stats.get("pipeline_frozen"):
+            lines.append(
+                f"[yellow]Pipeline paused[/]"
+                + (f" — parked job {parked_id[:8]}…" if parked_id else "")
+            )
         cur = stats["current_job_id"]
         if cur:
             m = JobMeta.load(cur)
@@ -161,6 +167,15 @@ class CompressorApp(App[None]):
                     f"[bold cyan]Encoding[/] {m.original_name} @ {m.encode_percent:.1f}% "
                     f"(attempt {m.attempt}) — {st}"
                 )
+        elif parked_id:
+            m = JobMeta.load(parked_id)
+            if m:
+                lines.append(
+                    f"[bold cyan]Parked[/] {m.original_name} @ {m.encode_percent:.1f}% "
+                    f"(attempt {m.attempt})"
+                )
+            else:
+                lines.append("[green]Encoder idle[/]")
         else:
             lines.append("[green]Encoder idle[/]")
         q = stats["queue"]
@@ -181,10 +196,7 @@ class CompressorApp(App[None]):
             if m.error:
                 lines.append(f"    [red]{m.error[:120]}[/]")
         lines.append("")
-        from compressor.diagnostics import ERRORS_LOG, LAST_CRASH
-
-        lines.append(f"[dim]Errors: {ERRORS_LOG} | Last crash: {LAST_CRASH}[/]")
-        lines.append("[dim]q=quit+wipe jobs | Q=nuclear+logs | s=settings | c=cleanup now[/]")
+        lines.append("[dim]q=quit+wipe jobs | Q=nuclear+logs | s=settings | c=cleanup now | r=refresh[/]")
         self.query_one("#status", Static).update("\n".join(lines))
 
     def action_refresh(self) -> None:
