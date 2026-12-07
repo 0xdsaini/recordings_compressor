@@ -6,6 +6,8 @@ let uploadWorkerRunning = false;
 let refreshTimer = null;
 let encodePollTimer = null;
 let pipelineFrozen = false;
+let encodingJobId = null;
+let canPickRunFirst = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -49,10 +51,14 @@ async function refreshSystem() {
   $("maxGbIntro").textContent = s.max_file_gb;
   $("pausedBanner").classList.toggle("hidden", !s.paused);
   pipelineFrozen = !!s.pipeline_frozen;
-  $("frozenBanner").classList.toggle("hidden", !pipelineFrozen);
-  const showPause =
-    !pipelineFrozen &&
-    (s.current_job_id || s.queue_length > 0);
+  encodingJobId = s.current_job_id || null;
+  canPickRunFirst = pipelineFrozen && !encodingJobId;
+  $("frozenBanner").classList.toggle("hidden", !canPickRunFirst);
+  $("frozenBusyBanner").classList.toggle(
+    "hidden",
+    !(pipelineFrozen && encodingJobId)
+  );
+  const showPause = !!s.current_job_id || (!pipelineFrozen && s.queue_length > 0);
   $("pauseAllBtn").classList.toggle("hidden", !showPause);
   return s;
 }
@@ -91,7 +97,7 @@ function renderJobItem(job) {
   if (job.status === "ready") {
     actions += `<a class="btn primary" href="/api/jobs/${job.id}/download">Download</a>`;
   }
-  if (pipelineFrozen && ["queued", "paused"].includes(job.status)) {
+  if (canPickRunFirst && ["queued", "paused"].includes(job.status)) {
     actions += `<button type="button" class="btn primary" data-run-first="${job.id}">Run this one first</button>`;
   }
   if (["uploading", "queued", "waiting_external_ffmpeg", "encoding", "paused"].includes(job.status)) {
@@ -183,15 +189,23 @@ async function cancelJob(id) {
 }
 
 async function pauseAllEncoding() {
-  await api("/api/pipeline/pause", { method: "POST" });
-  await refreshSystem();
-  refreshList();
+  try {
+    await api("/api/pipeline/pause", { method: "POST" });
+    await refreshSystem();
+    refreshList();
+  } catch (err) {
+    alert(err.message || "Could not pause encoding");
+  }
 }
 
 async function runFirstJob(id) {
-  await api(`/api/jobs/${id}/run-first`, { method: "POST" });
-  await refreshSystem();
-  refreshList();
+  try {
+    await api(`/api/jobs/${id}/run-first`, { method: "POST" });
+    await refreshSystem();
+    refreshList();
+  } catch (err) {
+    alert(err.message || "Could not start this job");
+  }
 }
 
 async function deleteJob(id) {

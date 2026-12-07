@@ -129,10 +129,16 @@ class JobManager:
 
     def pause_pipeline(self) -> None:
         with self._lock:
+            cur = self._current_job_id
             if self._pipeline_frozen:
+                if cur:
+                    meta = JobMeta.load(cur)
+                    if meta and meta.status == "encoding":
+                        self._park_requested = True
+                        self._notify_job(cur)
+                        return
                 raise ValueError("Already paused")
             self._pipeline_frozen = True
-            cur = self._current_job_id
             if cur:
                 meta = JobMeta.load(cur)
                 if meta and meta.status == "encoding":
@@ -384,22 +390,32 @@ class JobManager:
         with self._lock:
             return self._park_requested and self._current_job_id == job_id
 
-    def _handle_park(self, job_id: str, attempt: int, duration: float | None, log_path: Path) -> None:
+    def _handle_park(
+        self,
+        job_id: str,
+        attempt: int,
+        duration: float | None,
+        log_path: Path,
+        ffmpeg: FfmpegProcess | None = None,
+    ) -> None:
         meta = JobMeta.load(job_id)
         if meta:
             meta.status = "paused"
             meta.waiting_external_ffmpeg = False
             meta.save()
+        ff = ffmpeg if ffmpeg is not None else self._ffmpeg
         with self._lock:
             self._park_requested = False
+            self._pipeline_frozen = True
             self._parked = ParkedEncode(
                 job_id=job_id,
-                ffmpeg=self._ffmpeg,
+                ffmpeg=ff,
                 attempt=attempt,
                 duration=duration,
                 log_path=log_path,
             )
-            self._ffmpeg = FfmpegProcess()
+            if ffmpeg is None:
+                self._ffmpeg = FfmpegProcess()
             self._current_job_id = None
         self._notify_job(job_id)
 
@@ -436,7 +452,18 @@ class JobManager:
             on_progress,
             parked.duration,
             lambda: self._should_abort(job_id),
+            lambda: self._should_park_current(job_id),
         )
+        if outcome == EncodeOutcome.PARKED:
+            self._handle_park(
+                job_id,
+                parked.attempt,
+                parked.duration,
+                parked.log_path,
+                ffmpeg=parked.ffmpeg,
+            )
+            return
+
         self._finalize_encode_outcome(job_id, outcome, reason, pct)
         with self._lock:
             self._clear_parked()

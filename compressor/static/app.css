@@ -183,12 +183,14 @@ h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600
 }
 
 .pipeline-bar { margin-bottom: 0.75rem; }
-.frozen-banner {
-  color: var(--warn);
+.frozen-banner,
+.frozen-busy {
   font-size: 0.875rem;
   margin: 0.5rem 0 0;
   line-height: 1.4;
 }
+.frozen-banner { color: var(--warn); }
+.frozen-busy { color: var(--encode); }
 
 .err { color: var(--danger); font-size: 0.8rem; margin-top: 0.35rem; }
 

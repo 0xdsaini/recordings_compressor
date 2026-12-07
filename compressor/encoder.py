@@ -325,6 +325,7 @@ class FfmpegProcess:
         on_progress: Callable[[float, str], None] | None,
         duration: float | None,
         should_abort: Callable[[], bool],
+        should_park: Callable[[], bool] | None = None,
     ) -> tuple[EncodeOutcome, str, float]:
         """Wait for an already-running (resumed) ffmpeg to finish."""
         last_percent = 0.0
@@ -338,6 +339,12 @@ class FfmpegProcess:
                 self._join_stderr()
                 output_path.unlink(missing_ok=True)
                 return EncodeOutcome.CANCELLED, "Cancelled", last_percent
+
+            if should_park and should_park():
+                self.pause()
+                self._join_stderr()
+                self._append_log(log_path)
+                return EncodeOutcome.PARKED, "", last_percent
 
             if duration and duration > 0 and on_progress:
                 raw_text = "".join(self._raw_err)
